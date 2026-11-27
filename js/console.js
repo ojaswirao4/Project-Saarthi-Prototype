@@ -5,7 +5,7 @@
  * direction of travel, and an editable message. Nothing changes for drivers until the controller sends it:
  * before that a closed road is found at the barricade; after it, drivers who get the advice and follow it
  * (VMS_COMPLY, 70%) route round. Each incident card reports what the advisory actually did in the twin.
- * It is the website's control console section (04), next to the Fixed vs SAARTHI live twin (03). It runs only while on screen. */
+ * It is the traffic controller's page (controller.html); js/controller-link.js links it to the citizen and police apps. */
 (function () {
   'use strict';
   const S = window.SAARTHI, PL = window.SAARTHI_PLANNER, BM = window.SAARTHI_BASEMAP;
@@ -16,15 +16,19 @@
 
   const NETS = Object.values(window.SAARTHI_NETWORKS || {});
   const qs = new URLSearchParams(location.search);
+  // The link to the citizen and police apps (js/controller-link.js) attaches here.
+  const HOOKS = window.SAARTHI_CONSOLE_HOOKS = window.SAARTHI_CONSOLE_HOOKS || {};
+  const hook = (name, ...a) => (HOOKS[name] ? HOOKS[name](...a) : undefined);
+  const ME = window.SAARTHI_HUB ? window.SAARTHI_HUB.session() : null;
   const state = {
-    area: NETS.some(n => n.id === qs.get('area')) ? qs.get('area') : 'fco',
+    area: NETS.some(n => n.id === qs.get('area')) ? qs.get('area') : ME && NETS.some(n => n.id === ME.area) ? ME.area : 'fco',
     type: 'closure',
     visible: false,      // on screen (it only runs then)
     pick: null,          // { mode: 'many' | 'one', ids: [] } while choosing roads on the map
     draft: null,         // incident whose advisory is open
     showRoute: null,     // link ids of the way round shown on the map
     tab: 'live',         // 'live' | 'plan' | 'log'
-    op: '',              // controller on duty (for the action log)
+    op: ME ? ME.name : '', // controller on duty (for the action log)
     junc: null,          // signal open in the junction panel
   };
   let sim = null, incidents = [], nextInc = 1;
@@ -276,6 +280,7 @@
         R.pill('Event venue', x, y - 16 / R.scale, '#fff', R.theme.accent, 'center');
       }
     } else if (p) strokeLinks(p.ids, R.theme.accent, 7);
+    hook('draw', R);
     if (stroke && stroke.pts.length > 1) { // the pen trail while drawing
       const ctx = R.ctx;
       ctx.strokeStyle = state.pick.tool === 'erase' ? R.theme.red : R.theme.accent;
@@ -598,6 +603,7 @@
       sim.addLog(`Controller: crowd leaving ${where} (~${rate} vehicles/h) until ${clock(until)}`, 'info');
     }
     Object.assign(inc, { id: nextInc++, at: now, sent: null, done: false });
+    if (state.fromReport) { inc.fromReport = state.fromReport; state.fromReport = null; }
     incidents.unshift(inc);
     act(`${inc.title}: ${inc.where}`, '', 'Logged it', null);
     state.pick = null;
@@ -664,7 +670,8 @@
   }
 
   function draftText(inc, rows) {
-    const roads = PL.roadNames(sim, inc.ids), main = roads.slice(0, 2).join(' and ') || inc.where;
+    const roads = PL.roadNames(sim, inc.ids), main = roads.slice(0, 2).join(' and ') || inc.where
+      || [...new Set(inc.ids.map(id => sim.links[id] && sim.links[id].name).filter(n => n && !/→/.test(n)))].slice(0, 2).join(' and ') || 'Road';
     // Traveller wording: no compass tags, and the way round without the roads they start and end on.
     const plain = n => n.replace(/ \((N|S|E|W|NE|NW|SE|SW)\)$/, '');
     const via = r => {
@@ -746,6 +753,7 @@
     inc.sent = { t: sim.t, n, title: $('#d-title').value.trim(), body: $('#d-body').value.trim(), turnedBack: (inc.closure && inc.closure.turnedBack) || 0 };
     if (inc.closure) inc.closure.knownAt = sim.t; // drivers act on it from now
     sim.addLog(`Advisory sent to ${n} drivers: "${inc.sent.title}"`, 'sent');
+    hook('sent', inc);
     const edited = inc.drafted && (inc.drafted.title !== inc.sent.title || inc.drafted.body !== inc.sent.body);
     act(`Advisory · ${inc.title}: ${inc.where}`, `Send the drafted advisory (reaches ${n} drivers)`, `Sent${edited ? ', text edited' : ' as drafted'}, to ${n} drivers`, inc.at);
     closeDraft();
@@ -817,9 +825,11 @@
       ${unsent ? `<div class="st wait">Advisory not sent: ${inc.type === 'closure' ? 'drivers find out at the barricade' : 'drivers find out when they get there'}</div>` : ''}
       ${sig}
       ${rows.length ? `<dl>${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` : ''}
+      ${hook('cardHTML', inc) || ''}
       <div class="acts">
         ${unsent ? `<button class="btn btn-sm" data-a="draft" data-id="${inc.id}">Draft advisory</button>` : ''}
         ${!inc.done && inc.type !== 'ambulance' ? `<button class="btn btn-sm btn-ghost" data-a="end" data-id="${inc.id}">Mark cleared</button>` : ''}
+        ${hook('cardButtons', inc) || ''}
       </div>`;
   }
 
@@ -843,6 +853,7 @@
     if (!b) return;
     const inc = incidents.find(i => i.id === +b.dataset.id);
     if (b.dataset.a === 'draft') openDraft(inc);
+    else if (b.dataset.a !== 'end') { hook('cardAct', inc, b.dataset.a, b); renderList(); renderLog(); }
     else { endIncident(inc); act(`${inc.title}: ${inc.where}`, '', 'Marked cleared', inc.at); renderList(); }
   });
 
@@ -908,6 +919,7 @@
     updateCam();
     renderLog();
     updateDraftReach();
+    hook('tick');
   }
 
   // ------------------------------------------------------------------ camera alerts
@@ -1015,19 +1027,38 @@
     act(`Plan · ${it.title}`, '', 'Cancelled it', null);
     renderSched(); renderLog();
   });
-  window.SAARTHI_CONSOLE = { get area() { return state.area; }, schedule: schedulePlan, setTab };
+  window.SAARTHI_CONSOLE = { get area() { return state.area; }, schedule: schedulePlan, setTab,
+    get sim() { return sim; }, get incidents() { return incidents; }, state, R, act, heading, endIncident, showJunction, openJunction,
+    roadName: n => roadName(n), strokeLinks: (...a) => strokeLinks(...a), toast: (...a) => toast(...a), flash: m => flash(m), renderQueue: () => renderQueue(), renderList: () => renderList(), renderLog: () => renderLog(),
+    // the controller turns a report from the road into an incident: the crash or road-closure form opens with that
+    // road chosen; once logged, its advisory draft opens and the incident remembers the report it came from
+    prefillCrash(linkId, report) { this.prefill('crash', linkId, null, report); },
+    prefillClosure(linkId, reason, report) { this.prefill('closure', linkId, reason, report); },
+    prefill(type, linkId, reason, report) {
+      setTab('live');
+      const b = document.querySelector(`.ctypes button[data-type="${type}"]`); if (b) b.click();
+      state.pick = type === 'crash' ? { mode: 'one', ids: [linkId], history: [] } : { mode: 'many', ids: [linkId], tool: 'draw', history: [] };
+      state.fromReport = report || null;
+      renderForm(); updateHint();
+      const f = document.querySelector('#f-new');
+      if (reason && f.reason && [...f.reason.options].some(o => o.value === reason)) f.reason.value = reason;
+      const L = sim && sim.links[linkId]; if (L) { const [x, y] = S.lanePoint(L, 0, L.length / 2); R.view.z = Math.max(R.view.z, 4); R.view.cx = x; R.view.cy = y; R.layout(); }
+      document.querySelector('#p-new').scrollIntoView({ block: 'nearest' });
+    } };
 
   // ------------------------------------------------------------------ action log
   // Every decision taken in the console, for accountability: what SAARTHI suggested, what the controller on duty
   // chose, and how long after the alert (twin clock). Kept for the session; the controller downloads it as CSV.
   const actions = [];
-  try { state.op = localStorage.getItem('saarthi-op') || ''; } catch (e) { /* storage blocked: ask each time */ }
+  if (ME) state.op = `${ME.name}${ME.detail ? ' (' + ME.detail + ')' : ''}`; // the controller who logged in
+  else try { state.op = localStorage.getItem('saarthi-op') || ''; } catch (e) { /* storage blocked: ask each time */ }
   $('#c-op').value = state.op;
   $('#c-op').addEventListener('input', e => { state.op = e.target.value.trim(); try { localStorage.setItem('saarthi-op', state.op); } catch (x) { /* ignore */ } });
   function act(about, suggested, chose, since, at) {
     const t = at != null ? at : sim ? sim.t : 0;
     actions.unshift({ t, area: (sim && sim.net.short) || area().short || state.area, who: state.op || 'not entered', about, suggested: suggested || '—', chose, resp: since != null ? Math.max(0, Math.round(t - since)) : null });
     renderActions();
+    hook('act', actions[0]); // into the controller table of the database
   }
   function renderActions() {
     $('#c-actn').textContent = actions.length ? actions.length : '';
@@ -1049,6 +1080,7 @@
     const a = camAlerts.get(j.id);
     if (!sim.sendMarshal(j)) return;
     act(`Blocked junction · ${sim.jName(j)}`, 'Camera alert: vehicles stuck in the junction', 'Sent the marshal', a ? a.since : sim.t - j.blockedT);
+    hook('marshal', j);
     updateCam(); renderLog(); renderQueue();
   }
 
@@ -1085,6 +1117,7 @@
       const a = planT(it, it.h0);
       if (a > sim.t && a - sim.t <= 900) out.push({ key: `plan:${it.id}`, sev: 4, t: a, title: `${it.title}: plan starts at ${W_hhmm(it.h0)}`, detail: `${it.plan}. Closures and lane rules come on by themselves.`, btns: [] });
     }
+    for (const x of hook('queue') || []) out.push(x);
     return out.filter(x => x.noAck || !(acked.has(x.key) && sim.t - acked.get(x.key) < ACK_HIDE)).sort((p, q) => p.sev - q.sev || p.t - q.t);
   }
   let queueNow = [];
@@ -1106,6 +1139,7 @@
     const x = li && queueNow.find(q => q.key === li.dataset.key);
     if (!x || !sim) return;
     const j = x.j && sim.nodes[x.j], a = b.dataset.q;
+    if (x.ext && a !== 'ack') { x.ext(a); renderQueue(); renderList(); renderLog(); return; }
     if (a === 'green' || a === 'leave') { answerAsk(x.ev, x.j, a === 'green'); return; }
     if (a === 'show') { showJunction(j); if (j.sig) openJunction(j); return; }
     if (a === 'marshal') { sendMarshal(j); return; }
@@ -1185,23 +1219,29 @@
 
   // ------------------------------------------------------------------ loop
   let lastUi = 0;
-  function frame(now) {
+  let lastRaf = 0;
+  function frame(now, bg) {
+    if (!bg) lastRaf = now;
     if (sim && state.visible) {
       let target = wallT() + dayOffset;
       if (target < sim.t - 43200) { dayOffset += 86400; target += 86400; } // midnight passed
       const lag = target - sim.t;
-      if (lag > 1800 && !incidents.some(i => !i.done)) { build(); requestAnimationFrame(frame); return; } // away a long time: start again at now
-      const t0 = performance.now();
-      while (sim.t + S.DT <= target && performance.now() - t0 < 35) sim.step();
+      if (lag > 1800 && !incidents.some(i => !i.done)) { build(); if (!bg) requestAnimationFrame(frame); return; } // away a long time: start again at now
+      const t0 = performance.now(), budget = document.hidden ? 250 : 35; // in the background: fewer, longer turns
+      while (sim.t + S.DT <= target && performance.now() - t0 < budget) sim.step();
       const behind = target - sim.t;
       $('#c-load').textContent = behind > 5 ? `catching up: ${Math.ceil(behind / 60)} min behind` : 'typical traffic for this time of day';
     }
-    if (sim && state.visible && state.tab === 'live') { R.draw(now); drawMarks(); }
+    if (sim && state.visible && state.tab === 'live' && !bg) { R.draw(now); drawMarks(); }
     if (state.visible && now - lastUi > 400) { lastUi = now; tick(); }
-    requestAnimationFrame(frame);
+    if (!bg) requestAnimationFrame(frame);
   }
 
-  new IntersectionObserver(es => { state.visible = es[es.length - 1].isIntersecting; }).observe($('#console-app'));
+  state.visible = true; // on its own page the console is always the screen
+  hook('ready');
+  // The control room keeps running when its tab is behind another window (the browser pauses animation frames
+  // there): the traffic, the advisories and the link to the citizen and police apps carry on, about once a second.
+  setInterval(() => { if (performance.now() - lastRaf > 1500) frame(performance.now(), true); }, 1000);
 
   build();
   if (qs.get('whatif')) setTab('plan');

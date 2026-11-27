@@ -1,28 +1,72 @@
-# Project SAARTHI: website and corridor digital twin
+# Project SAARTHI: three connected apps
 
-A presentation website for SAARTHI with a live digital twin of the Noida Film City / Sector 16A loop built in.
-Open `index.html` in Chrome or Edge. No install is needed. An internet connection is used for the Inter web font and for the real map under each real area.
+One traffic system for three people, each with their own login:
 
-**Real map under the roads.** Every real area (not the schematic loop) is drawn on a real map, so buildings, apartments, parks and the sector and residential roads the twin doesn't simulate are still on screen. The live twin has a **Map** switch: *Streets*, *Satellite* or *Off*; the Plan ahead map follows it. Satellite (Esri imagery) works everywhere and is the default when the page is opened as a file. The OpenStreetMap street map, with building outlines and sector names, only loads when the site is served from a web address, because OSM's tile servers refuse requests from a local file. Run `node tools/serve.js` and open http://localhost:8765 for it. Opened as a file, *Streets* falls back to Esri's street map, which has no buildings for Noida. In the dark theme the street map is colour-inverted to match.
+| Log in as | Page | What they do |
+|---|---|---|
+| **Citizen** | `citizen.html` | The commuter's SAARTHI app (phone layout). Where you are comes from the phone's location (GPS); outside the demo area, or with location refused, a demo location is used, and a tap on the map moves it. Choose only where you are going (a landmark, a crossing, or a road leaving the area). SAARTHI's route goes round roads with an advisory, closed roads and jams, using live speeds, and says what it avoids and how long the usual way would take. On the trip the position moves at the live speed of each road; when an advisory hits the route ahead, the notification recommends a way round (dashed green on the map) with *Take suggested route* / *Keep my route*: the route only changes if the citizen takes it, and the control room sees the choice. The suggestion stays on the trip screen (*Take it* / *No thanks*) if the notification is missed. A closed or jammed road ahead gets a quiet suggestion on the trip screen, without a notification. Advisories for roads on the rest of the trip arrive as **push notifications** (take the way round, or keep the route). Report a crash, illegal parking, waterlogging and more from where you are, and get updates on it. |
+| **Traffic controller** | `controller.html` | The control room's live console (the twin of the area, every signal, incidents, advisories, manual override, Plan ahead, action log), plus the link to the field: citizen and officer reports in *Needs attention*, a *Field & public* panel, officers and app users on the map, tasks for officers, officers' requests for a green. |
+| **Traffic police** | `police.html` | The officer on the road (phone layout), posted at a junction. Tasks from the control room arrive as push notifications: accept, ride there, mark it cleared. Ask the control room to hold a green on one road; report from the spot (crash, tow truck, backup). |
 
-## The page, top to bottom
+`index.html` is the login page: three demo accounts per role (no passwords) and the area (Film City, Connaught Place, Sector 62, Sector 34). Everyone in a demo should pick the same area.
 
-| Section | What it shows |
+## Notifications
+
+Only the latest notification is on screen in each app, for 15 s at most, never the same one twice within 90 s, and with sound only for what needs attention (the speaker button in the header mutes it). The controller is notified only of what happens in the field (reports, requests for a green, an officer clearing or declining a task), not of its own actions. a new one replaces the one before (its header says how many came before), and everything stays in the app's lists (Alerts, Needs attention, Tasks). A report from the road reaches the controller with a small live map of the spot, and a flag stays on the controller's map where it happened until it is dealt with; clicking the small map zooms the main map to it.
+
+## Running it
+
+```
+node tools/serve.js            # http://localhost:8765, this computer only
+node tools/serve.js 8765 lan   # also phones on the same Wi-Fi: it prints the address to open on them
+```
+
+Open three tabs or windows side by side and log in as a different person in each (the login is per tab). The pages also work opened as files, but then only tabs of the same browser are linked and the OpenStreetMap street map does not load.
+
+## How they are linked
+
+`js/hub.js` carries small messages between the apps two ways at once: between tabs of one browser (BroadcastChannel) and through the local server (`POST /hub`, `GET /hub/stream`), so a phone on the same Wi-Fi joins in. Each message is handled once. Advisories, reports, tasks and their updates are kept (browser storage and server memory) so an app opened later catches up; where each person is and the traffic picture are kept only while fresh. *Reset demo data* on the login page clears everything for everyone.
+
+| From | Message | To | Effect |
+|---|---|---|---|
+| Controller | advisory (sent from an incident's draft) | Citizens at that location; police of the area | A citizen gets it only if on one of its roads, about to enter one (the rest of the trip uses it) or within 500 m of them; nobody else sees it, not even in Alerts. Every traffic police officer of the area gets it |
+| Police | info from the road ("What should drivers know?", on a chosen nearby road) | Controller | *Needs attention* with **Draft advisory** first: the road-closure (or crash) form opens with that road, logging it opens the advisory draft; once sent, the officer is told it went out |
+| Citizen, police | receipt (delivered, opened, way round / kept route; officer got it) | Controller | Shown live on the incident card: "pushed to N users at that location (on the road / about to enter / nearby) · opened · taking the way round", "sent to N officers of this area", and the report it came from |
+| Controller | advisory cleared (incident marked cleared or over) | Citizens, police | "Road open again" |
+| Citizen / police | report from the road | Controller | *Needs attention*: Show, Send officer, Draft advisory, Dismiss; the reporter gets each update |
+| Controller | task (from a report, an incident card's *Send officer*, or a blocked junction's *Send marshal*) | Nearest free officer | Accept / Can't take it → on the way → on scene → cleared, each back to the controller and the action log |
+| Police | "cleared" on an incident task | Controller | *Needs attention*: Mark cleared (tells the app users the road is open) or keep it open |
+| Police | request: hold green for one road, 2–10 min | Controller | Approve sets a manual override on that signal in the live twin; the officer gets the answer |
+| Controller | live traffic every 2 s (speed on each road, closed roads) | Citizens, police | Their maps: green / amber / red roads, closed roads, the citizen's speed and arrival time |
+| Citizen / police | where they are every 3 s | Controller | Blue dots (app users) and P markers (officers) on the controller's map |
+
+The controller keeps running when its tab is behind another window (about once a second instead of every frame), so the demo works with the three windows side by side.
+
+## The database
+
+`data/saarthi.db`: one SQLite file (Node's built-in SQLite, nothing to install), created by `tools/db.js` when the server starts. Three tables, one per role:
+
+| Table | Holds |
 |---|---|
-| Hero | The SAARTHI twin running live, plus headline results from the in-browser benchmark |
-| 01 Problem | The five failure modes from the brief and the "Noida already owns the hardware" insight |
-| 02 Approach | A live **graph view** of the corridor (edges coloured by occupancy, nodes sized by queue) and the closed loop: Sense → Predict → Decide & act → Enforce → Shape demand |
-| 03 Live twin | Fixed timers vs SAARTHI side by side on identical traffic: an **area picker** (the schematic Film City loop, or the real road network of the **Film City corridor**, **Connaught Place**, **Sector 62 Noida** or **Sector 34 Noida** from OpenStreetMap), event injection with an **event stopwatch**, KPIs, charts, demand forecast, junction inspector (each road's queue and light in both twins), and a decision log. Zoom with Ctrl + scroll or the + / − buttons, drag to pan |
-| 04 Analysis | The live twin measured as it runs (headline, rolling 15-min KPI table, 95th-percentile and vehicles-stopped charts, demand-vs-capacity forecast), and a full 08:00–10:30 morning peak **simulated in the browser on page load** (KPI cards and the 95th-percentile chart through the peak), and a **simulated month** for every area (precomputed, see below) |
-| 05 Control console | The **traffic controller's screen** (see *Control console* below), with two tabs. **Live**: one live SAARTHI twin of a real area; log a road closure, crash, ambulance or event crowd, review the advisory SAARTHI drafts, send it, see what it did; camera alerts and marshals. **Plan ahead**: the what-if planner for a protest, VIP movement or big event, and scheduling the recommended plan into the live twin |
-| 06 Results | The morning-peak run from Analysis scored against the deck's slide-11 targets, and the real-map comparison (measured offline) |
-| 07–08 | Architecture (six system layers, and a table of the SAARTHI layers: what each does, which system layer it runs in, its status in the twin), the phased rollout (Phase 1 "Twin & shadow" marked as live), and the closing call to action |
+| `citizen` | logins, trips (started, way round, arrived, ended early), advisories received and what each person chose (delivered, opened, way round / kept route), reports from the road |
+| `controller` | logins, advisories sent and cleared, tasks dispatched, replies to reports, signal requests approved or declined, every line of the action log |
+| `police` | logins, each step of every task (accepted, on scene, cleared, with the officer's note), requests for a green, reports from the spot |
 
-There's a light/dark toggle in the nav. While the live twin is on screen, presenters can press Space to pause, F to jump 15 min, and A / P / E / C to fire an ambulance, illegal parking, an event surge or a camera fault. `index.html?ff=2&amb=1` opens the twin 30 min in with an ambulance just dispatched; add `&park=5` for illegal parking 5 min ago, and `&area=fco`, `&area=cp`, `&area=s62` or `&area=s34` for a real area. `index.html?whatif=vip` (or `protest` / `event`, add `&crash=1` for the disturbance, `&area=cp` / `s62` / `s34` for another area) opens the console's Plan ahead tab and runs a what-if on load.
+Each row is one event: time, who, area, kind, a reference shared across the tables (the advisory, task, report, request or trip id) so they can be joined, a status, a one-line summary and the full message as JSON. The server writes every message the apps send; after a restart it reloads the last 12 h (since the last *Reset demo data*) so the apps catch up. *Reset demo data* clears what the apps show but keeps the history. To start the database afresh, stop the server and delete the `data` folder.
 
-## Control console
+**History** (button in each app's header, `history.html`): the controller sees all three tables (advisories with who they reached, reports with time to first reply and to cleared, police tasks with time to accept / reach / clear, signal requests, the action log, logins, and an overview with average response times); a citizen sees their own trips, advisories and reports; an officer their own tasks, requests and reports. Every table downloads as CSV. It needs the server (the database lives there).
 
-The control console (section 05) is the traffic controller's workspace: one live SAARTHI twin of a real area on the full screen, and a panel to log what is happening. It runs in real time on this computer's clock; there is no start time, speed or pause. There is no live detector feed yet, so the traffic in it is typical traffic for the current time of day. If the console has been off screen for over 30 minutes with nothing open, it starts again at the current time; otherwise it catches up. Activity-log lines about a junction name it by its roads and, when clicked, show it on the map. **Camera alerts** assume the junction cameras are connected: a junction blocked for 20 s or more (vehicles stuck inside because the road out is full) raises an alert with *Show on map* and *Send marshal*. A marshal sent reaches it in about 20 s and waves the stuck vehicles out; the card then says who cleared it (the marshal, or traffic moving again). Without one, a marshal on the ground notices after 3 min, as with no cameras. In the twin the "camera" is the simulation itself. The **Live** tab is described here; the **Plan ahead** tab is below. The controller logs a **road closure** (a known site or roads clicked on the map, both directions, a reason and how long), a **crash** (click the road; one lane or all; expected clearance), an **ambulance** (where it sets off, a map edge or a point clicked on the map, and which hospital on the map it is going to; the route is previewed; SAARTHI suggests each light change on the way (see *Smart signal priority* below) and it drives in the green corridor lane wherever its route uses it), or an **event crowd** (click the venue anywhere on the map, or use the area's preset venue; an optional name, crowd size and how long).
+## Honest limits
+
+- Logins are demo accounts; nothing is authenticated, and the History page trusts the name in its address. A real deployment needs proper accounts, a server database such as PostgreSQL with each role allowed to read only its own records, and retention rules for citizens' trips and locations (DPDP Act 2023).
+- Staff accounts should come from the department's identity system, and push should go through a mobile app (FCM/APNs), not a browser tab.
+- The traffic in the control room is the simulated twin: typical traffic for the time of day, no live detector feed yet. The citizen's speed comes from it.
+- An officer rides to a task in a straight line at 8 m/s, not along the roads.
+- Advisory targeting uses the citizen's planned route. A real app would use the route from its navigation, with the user's consent.
+
+## The control console in detail
+
+The control console (controller.html) is the traffic controller's workspace: one live SAARTHI twin of a real area on the full screen, and a panel to log what is happening. It runs in real time on this computer's clock; there is no start time, speed or pause. There is no live detector feed yet, so the traffic in it is typical traffic for the current time of day. If the console has been off screen for over 30 minutes with nothing open, it starts again at the current time; otherwise it catches up. Activity-log lines about a junction name it by its roads and, when clicked, show it on the map. **Camera alerts** assume the junction cameras are connected: a junction blocked for 20 s or more (vehicles stuck inside because the road out is full) raises an alert with *Show on map* and *Send marshal*. A marshal sent reaches it in about 20 s and waves the stuck vehicles out; the card then says who cleared it (the marshal, or traffic moving again). Without one, a marshal on the ground notices after 3 min, as with no cameras. In the twin the "camera" is the simulation itself. The **Live** tab is described here; the **Plan ahead** tab is below. The controller logs a **road closure** (a known site or roads clicked on the map, both directions, a reason and how long), a **crash** (click the road; one lane or all; expected clearance), an **ambulance** (where it sets off, a map edge or a point clicked on the map, and which hospital on the map it is going to; the route is previewed; SAARTHI suggests each light change on the way (see *Smart signal priority* below) and it drives in the green corridor lane wherever its route uses it), or an **event crowd** (click the venue anywhere on the map, or use the area's preset venue; an optional name, crowd size and how long).
 
 SAARTHI then drafts an advisory for travellers: how many drivers in the twin are heading for the affected roads, the way round for each direction of travel (busiest first; click one to see it on the map), and an editable title and message with a plain preview of what the traveller sees. **Nothing reaches drivers until the controller presses Send.** Before that, a closed road is found at the barricade. After it, drivers who get the advice route round it. A crash or crowd is advice only: the road stays open. Each incident card then reports what the advisory did in the twin: how many took the way round, went round before setting off, or were turned back at the barricade before and after sending.
 
@@ -182,23 +226,28 @@ node tools/whatif.js protest area=fc segment=north   # the schematic loop
 ## Files
 
 ```
-index.html          website
-css/site.css        design tokens (light/dark) and layout
-js/engine.js        simulation engine (DOM-free; also runs in Node), any road graph
-js/networks/*.js    real road networks built from OpenStreetMap (fco, cp, s62, s34)
-js/render.js        canvas map renderer (polylines, flyovers, zoom/pan)
-js/basemap.js       real map tiles (OpenStreetMap streets / Esri satellite) under the real areas
-js/charts.js        time-series charts
-js/lab.js           live twin lab (lockstep A/B)
-js/console.js       control console (section 05): incidents, advisory drafts, what each advisory did
-js/planner.js       what-if planner: candidate plans, ranking, recommendation (DOM-free; also runs in Node)
-js/whatif.js        control console, Plan ahead tab: scenario form, map, results
-js/site.js          hero twin, live graph, closed-loop stepper, benchmark, nav/theme
-tools/calibrate.js  headless A/B runner (any area, optional event stopwatch)
-tools/capacity.js   headless capacity A/B (both twins overloaded, trips/h once saturated)
-tools/month.js      simulated month per area (22 peak hours; seed and incidents vary, demand doesn't)
-tools/month-pack.js bundles the month results into js/month-data.js
-tools/osm-import.js OpenStreetMap → twin network builder (raw data cached in tools/osm-cache/)
-tools/whatif.js     headless what-if runner
-tools/serve.js      local web server for the site (needed for the OpenStreetMap street map)
+index.html            login page (three roles, demo accounts, area)
+citizen.html          citizen app            js/citizen.js
+controller.html       traffic controller     js/console.js + js/controller-link.js (+ js/whatif.js for Plan ahead)
+police.html           traffic police app     js/police.js
+js/hub.js             the link between the apps (tabs + local server), the per-tab login
+js/shell.js           shared header, push notifications
+js/fieldmap.js        the map in the two phone apps (live traffic colours, route, position)
+css/site.css          design tokens (light/dark), buttons
+css/app.css           login, phone apps, controller additions
+css/console.css       control console
+js/engine.js          simulation engine (DOM-free; also runs in Node), any road graph
+js/networks/*.js      real road networks built from OpenStreetMap (fco, cp, s62, s34)
+js/render.js          canvas map renderer (polylines, flyovers, zoom/pan)
+js/basemap.js         real map tiles (OpenStreetMap streets / Esri satellite) under the real areas
+js/charts.js          time-series charts (Plan ahead)
+js/planner.js         what-if planner (DOM-free; also runs in Node)
+tools/serve.js        local web server + the hub relay + the history API (add "lan" for phones on the same Wi-Fi)
+tools/db.js           the database: data/saarthi.db, tables citizen / controller / police
+history.html          History page                js/history.js, js/history-session.js
+tools/calibrate.js    headless A/B runner (any area, optional event stopwatch)
+tools/capacity.js     headless capacity A/B
+tools/month.js        simulated month per area
+tools/osm-import.js   OpenStreetMap → twin network builder (raw data cached in tools/osm-cache/)
+tools/whatif.js       headless what-if runner
 ```
