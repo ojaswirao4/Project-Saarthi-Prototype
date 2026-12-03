@@ -456,7 +456,7 @@
   }
   // What was meant: the brain (meaning of the sentence, any phrasing, English / Hindi / Hinglish) picks the action;
   // the action then reads the road, place, time and reason from the sentence. Questions and anything that is not an
-  // action go to the chatbot, which answers from the live situation.
+  // action are answered from the live situation.
   async function route(t, said) {
     const tryAction = text => { try { return app.handle(norm(text), text); } catch (err) { console.error(err); return L('Something went wrong with that command. Please try it on the screen.', 'इस कमांड में गड़बड़ हुई। कृपया स्क्रीन पर करें।'); } };
     let u = null;
@@ -470,7 +470,6 @@
       r = tryAction(t === norm(`${it.prefix} ${said}`) ? said : `${it.prefix} ${said}`);
     }
     if (!r) r = tryAction(said);
-    if (!r && USE_LLM && haveChat) return chatAbout(said); // optional small chatbot (off: see USE_LLM)
     if (!r && u && app.answer && app.answer[u.intent] && u.score >= BRAIN_SURE - 0.03) { reply(app.answer[u.intent]()); return; } // a likely question
     reply(r);
   }
@@ -648,7 +647,7 @@
       thanks: () => L('You are welcome!', 'आपका स्वागत है!'),
       who: () => L(`I'm SAARTHI, your traffic assistant. Tell me what to do in your own words, in English or Hindi, for example: ${app.examples.slice(0, 3).map(x => '“' + x + '”').join(', ')}.`, `मैं SAARTHI हूँ, आपका ट्रैफ़िक सहायक। अपने शब्दों में बोलिए, जैसे: ${app.examples.slice(0, 3).map(x => '“' + x + '”').join(', ')}।`),
       },
-      // the live situation, for the chatbot
+      // the live situation, in short (for checking from the console)
       context() {
         const txt = (sel, n) => { const e = document.querySelector(sel); return e ? e.textContent.replace(/\s+/g, ' ').trim().slice(0, n || 400) : ''; };
         const C = CON(), incs = (C && C.incidents || []).filter(i => !i.done).slice(0, 6);
@@ -953,31 +952,26 @@
     return out;
   }
   // ------------------------------------------------------------------ the brain (offline AI, js/brain-worker.js)
-  let haveBrain = false, haveChat = false;
+  let haveBrain = false;
   fetch('models/Xenova/multilingual-e5-small/config.json', { method: 'HEAD' }).then(r => { haveBrain = r.ok; if (haveBrain && !panel.hidden) brainInit(); }).catch(() => {});
-  fetch('models/onnx-community/Qwen2.5-0.5B-Instruct/config.json', { method: 'HEAD' }).then(r => { haveChat = r.ok; }).catch(() => {});
-  // The small chatbot (Qwen2.5-0.5B) is off: on this laptop it took 8-24 s a reply and often repeated the question
-  // or made things up. Questions are answered from the live situation instead (app.answer), instantly and correctly.
-  const USE_LLM = false;
+  // Questions are answered from the live situation (app.answer), instantly and correctly.
   const BRAIN_SURE = 0.86; // how close (cosine) a sentence must be to an action's examples to count as that action
-  const brain = { w: null, id: 0, jobs: new Map(), embed: false, chat: false, ex: null, exReady: null };
+  const brain = { w: null, id: 0, jobs: new Map(), embed: false, ex: null, exReady: null };
   function brainInit() {
     if (brain.w || !haveBrain) return;
     try {
       brain.w = new Worker('js/brain-worker.js', { type: 'module' });
       brain.w.onmessage = e => {
         const m = e.data, j = brain.jobs.get(m.id);
-        if (m.type === 'ready') { brain[m.what] = true; if (m.what === 'chat') status(''); if (m.what === 'embed') exemplars(); return; }
-        if (m.type === 'progress') { if (!brain.chat) status(L(`Loading the chatbot… ${Math.round(m.progress || 0)}%`, `चैटबॉट लोड हो रहा है… ${Math.round(m.progress || 0)}%`)); return; }
+        if (m.type === 'ready') { brain[m.what] = true; if (m.what === 'embed') exemplars(); return; }
         if (m.type === 'error') { console.warn('brain:', m.error); status(''); return; }
-        if (m.type === 'token') { if (j && j.onToken) j.onToken(m.text); return; }
         if (j) { brain.jobs.delete(m.id); j.res(m); }
       };
       brain.w.onerror = err => { console.warn('brain worker:', err.message); haveBrain = false; for (const j of brain.jobs.values()) j.res({ error: 'worker' }); brain.jobs.clear(); };
-      brain.w.postMessage({ type: 'load', chat: USE_LLM && haveChat });
+      brain.w.postMessage({ type: 'load' });
     } catch (err) { haveBrain = false; }
   }
-  const brainCall = (msg, onToken) => new Promise(res => { const id = ++brain.id; brain.jobs.set(id, { res, onToken }); brain.w.postMessage({ ...msg, id }); });
+  const brainCall = msg => new Promise(res => { const id = ++brain.id; brain.jobs.set(id, { res }); brain.w.postMessage({ ...msg, id }); });
   // the example sentences of every action, as meaning vectors (once)
   function exemplars() {
     if (!brain.exReady) brain.exReady = (async () => {
@@ -1000,29 +994,6 @@
     for (const x of ex) { let d = 0; for (let i = 0; i < v.length; i++) d += v[i] * x.v[i]; if (!(bestBy[x.intent] >= d)) bestBy[x.intent] = d; }
     const ranked = Object.entries(bestBy).sort((a, b) => b[1] - a[1]);
     return { intent: ranked[0][0], score: ranked[0][1], second: ranked[1] ? ranked[1][1] : 0 };
-  }
-  // the chatbot: answers in a sentence or two from the live situation, word by word as it writes
-  const chatHistory = [];
-  async function chatAbout(said) {
-    brainInit();
-    if (!haveChat) { reply(null); return; }
-    const bubble = line('bot', L('…thinking', '…सोच रहा हूँ'), 'interim');
-    const hindi = HI;
-    const sys = `You are SAARTHI, the AI traffic assistant inside the ${SH.ROLE[me.role]} app for ${SH.AREA(me.area)}, used by ${me.name}.
-Answer in one or two short sentences. Use only the facts below about the live situation; if they do not say, say you don't know.
-${hindi ? 'The user is speaking Hindi: reply in simple Hindi (Devanagari script).' : 'Reply in English.'}
-You cannot act from this chat. If the user wants something done, tell them the exact command to say, for example: ${app.examples.slice(0, 3).map(x => `"${x}"`).join(', ')}.
-Facts now:
-${app.context()}`;
-    const messages = [{ role: 'system', content: sys }, ...chatHistory.slice(-4), { role: 'user', content: said }];
-    let text = '';
-    const m = await brainCall({ type: 'chat', messages, max: 110 }, tok => { text += tok; bubble.textContent = `${text.trim()} …`; log.scrollTop = log.scrollHeight; });
-    const answer = String(m.text || text || '').trim();
-    bubble.classList.remove('interim');
-    if (!answer) { bubble.textContent = L(`Sorry, I could not answer that. Try: “${app.examples[0]}”.`, `माफ़ कीजिए, जवाब नहीं दे पाया। ऐसे बोलिए: “${app.examples[0]}”।`); speakOnly(bubble.textContent); return; }
-    bubble.textContent = answer;
-    chatHistory.push({ role: 'user', content: said }, { role: 'assistant', content: answer });
-    speakOnly(answer);
   }
   const app = me.role === 'controller' ? controllerApp() : me.role === 'police' ? policeApp() : citizenApp();
   panel.querySelector('.assist-ex').innerHTML = `<span>Try:</span>${app.examples.map(x => `<button>${esc(x)}</button>`).join('')}`;
@@ -1053,5 +1024,5 @@ ${app.context()}`;
   }).observe(document.body, { childList: true, subtree: true });
   document.addEventListener('keydown', e => { if (e.ctrlKey && (e.key === 'm' || e.key === 'M')) { e.preventDefault(); open(true); listen(); } });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(mount, 0)); else setTimeout(mount, 0);
-  window.SAARTHI_ASSIST = { handle, open, norm, score, tokens, understand, brain, chatAbout, context: () => app.context() }; // for checking from the console
+  window.SAARTHI_ASSIST = { handle, open, norm, score, tokens, understand, brain, context: () => app.context() }; // for checking from the console
 })();

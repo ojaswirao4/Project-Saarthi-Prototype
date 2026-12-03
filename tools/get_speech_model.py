@@ -6,7 +6,8 @@
 - the Transformers.js library and its ONNX runtime from cdn.jsdelivr.net → vendor/transformers/
 - Vosk (live typing while you speak): Indian English and Hindi models from alphacephei.com → models/vosk/,
   and its browser engine from cdn.jsdelivr.net → vendor/vosk/
-About 810 MB (speech ~180 MB, the assistant's brain ~630 MB). Files already downloaded are skipped. models/ and vendor/ are kept out of git.
+- multilingual-e5-small (Microsoft) from huggingface.co/Xenova → models/, the assistant's understanding
+About 300 MB (speech ~180 MB, understanding ~118 MB). Files already downloaded are skipped. models/ and vendor/ are kept out of git.
 Python standard library only.
 """
 import os
@@ -24,15 +25,11 @@ FILES = [(HF + f, os.path.join(ROOT, 'models/onnx-community/whisper-base', f)) f
     'added_tokens.json', 'normalizer.json', 'vocab.json', 'merges.txt', 'onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_merged_quantized.onnx']]
 FILES += [(TJS + f, os.path.join(ROOT, 'vendor/transformers', f)) for f in ['transformers.min.js', 'ort-wasm-simd-threaded.jsep.wasm']]
 FILES += [('https://cdn.jsdelivr.net/npm/vosk-browser@0.0.8/dist/vosk.js', os.path.join(ROOT, 'vendor/vosk/vosk.js'))]
-# The assistant's "brain", both offline in the browser:
-# - multilingual-e5-small (118 MB): understands the meaning of a command in English, Hindi or Hinglish
-# - Qwen2.5-0.5B-Instruct (512 MB): a small chatbot that answers questions about the live situation
+# The assistant's "brain", offline in the browser: multilingual-e5-small (118 MB, Microsoft) understands the
+# meaning of a command in English, Hindi or Hinglish
 E5 = 'https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/'
 FILES += [(E5 + f, os.path.join(ROOT, 'models/Xenova/multilingual-e5-small', f)) for f in [
     'config.json', 'tokenizer.json', 'tokenizer_config.json', 'special_tokens_map.json', 'onnx/model_quantized.onnx']]
-QW = 'https://huggingface.co/onnx-community/Qwen2.5-0.5B-Instruct/resolve/main/'
-FILES += [(QW + f, os.path.join(ROOT, 'models/onnx-community/Qwen2.5-0.5B-Instruct', f)) for f in [
-    'config.json', 'generation_config.json', 'tokenizer.json', 'tokenizer_config.json', 'special_tokens_map.json', 'added_tokens.json', 'onnx/model_quantized.onnx']]
 # the models come as .zip; the browser engine wants a .tar.gz of a folder named "model"
 VOSK = [('vosk-model-small-en-in-0.4', 'en'), ('vosk-model-small-hi-0.22', 'hi')]
 
