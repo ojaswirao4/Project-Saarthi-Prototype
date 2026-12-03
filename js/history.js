@@ -1,7 +1,7 @@
 /* History: what the database (data/saarthi.db) holds, for the person logged in.
  * Controller: everything from all three tables (citizen, controller, police) with response times.
  * Citizen: their trips, the advisories they got and their reports. Police: their tasks, requests and reports.
- * Each table downloads as CSV. Needs the local server (node tools/serve.js): the database lives there. */
+ * Each table downloads as CSV. Needs the local server (python tools/serve.py): the database lives there. */
 (function () {
   'use strict';
   const HUB = window.SAARTHI_HUB, SH = window.SAARTHI_SHELL, esc = SH.esc;
@@ -84,7 +84,7 @@
 
   async function load() {
     if (!/^https?:$/.test(location.protocol)) {
-      $('#h-body').innerHTML = '<div class="panel hist-empty">The database lives in the local server. Start it with <code>node tools/serve.js</code> and open <b>http://localhost:8765</b>.</div>';
+      $('#h-body').innerHTML = '<div class="panel hist-empty">The database lives in the local server. Start it with <code>python tools/serve.py</code> and open <b>http://localhost:8765</b>.</div>';
       return;
     }
     try {

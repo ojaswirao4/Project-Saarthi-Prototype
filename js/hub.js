@@ -3,7 +3,7 @@
  * Every app sends small messages: an advisory, a report from the road, a task for an officer, a status update.
  * They travel two ways at once, and each message is handled once whichever way it arrives:
  *  - between tabs of the same browser (BroadcastChannel), so the demo works with the pages opened as files;
- *  - through the local server (tools/serve.js: POST /hub, GET /hub/stream), so a phone on the same Wi-Fi joins in.
+ *  - through the local server (tools/serve.py: POST /hub, GET /hub/stream), so a phone on the same Wi-Fi joins in.
  * Messages that matter later (advisories, reports, tasks) are kept, so an app opened later catches up.
  * Presence (where each citizen and officer is) and the live traffic picture are kept only while fresh.
  *

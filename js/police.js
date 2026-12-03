@@ -11,6 +11,7 @@
   const GENERIC = /^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|service) road\b|^unnamed|^junction /i;
 
   const FM = new FMk.FieldMap($('#o-cv'), me.area), sim = FM.sim;
+  window.SAARTHI_POLICE = { FM, sim }; // for the assistant (road names of this map)
   FM.meColor = '#1e3a8a';
   const cleanRoad = n => (!n || GENERIC.test(n) ? 'side road' : n);
 

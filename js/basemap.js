@@ -10,7 +10,7 @@
   const KY = 110540;
   // OpenStreetMap's tile servers refuse requests that carry no web address (a page opened as a local file),
   // so off a web server the street map falls back to Esri's, which has local roads and sector names but no
-  // buildings in Noida. `node tools/serve.js` serves the site at http://localhost:8765.
+  // buildings in Noida. `python tools/serve.py` serves the site at http://localhost:8765.
   const SERVED = /^https?:$/.test(location.protocol);
   const SOURCES = {
     streets: SERVED ? {

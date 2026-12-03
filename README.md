@@ -16,9 +16,14 @@ Only the latest notification is on screen in each app, for 15 s at most, never t
 
 ## Running it
 
+The server is Python (3.9 or newer, standard library only: nothing to install).
+
 ```
-node tools/serve.js            # http://localhost:8765, this computer only
-node tools/serve.js 8765 lan   # also phones on the same Wi-Fi: it prints the address to open on them
+python tools/serve.py              # http://localhost:8765, this computer only
+python tools/serve.py 8766         # another port (Start-Demo.bat uses 8766 and opens three tabs)
+python tools/serve.py 8766 lan     # also phones on the same Wi-Fi: it prints the address to open on them
+python tools/get_speech_model.py   # once per computer: the offline voice models for the AI assistant (~180 MB)
+python tools/places.py             # refresh the places the assistant knows (malls, sectors, markets…) from OpenStreetMap
 ```
 
 Open three tabs or windows side by side and log in as a different person in each (the login is per tab). The pages also work opened as files, but then only tabs of the same browser are linked and the OpenStreetMap street map does not load.
@@ -44,7 +49,7 @@ The controller keeps running when its tab is behind another window (about once a
 
 ## The database
 
-`data/saarthi.db`: one SQLite file (Node's built-in SQLite, nothing to install), created by `tools/db.js` when the server starts. Three tables, one per role:
+`data/saarthi.db`: one SQLite file (Python's built-in sqlite3, nothing to install), created by `tools/db.py` when the server starts. Three tables, one per role:
 
 | Table | Holds |
 |---|---|
@@ -242,8 +247,13 @@ js/render.js          canvas map renderer (polylines, flyovers, zoom/pan)
 js/basemap.js         real map tiles (OpenStreetMap streets / Esri satellite) under the real areas
 js/charts.js          time-series charts (Plan ahead)
 js/planner.js         what-if planner (DOM-free; also runs in Node)
-tools/serve.js        local web server + the hub relay + the history API (add "lan" for phones on the same Wi-Fi)
-tools/db.js           the database: data/saarthi.db, tables citizen / controller / police
+tools/serve.py        local web server + the hub relay + the history API, Python (add "lan" for phones on the same Wi-Fi)
+tools/db.py           the database: data/saarthi.db, tables citizen / controller / police (Python sqlite3)
+tools/get_speech_model.py  downloads the offline voice models (Whisper base, Vosk English + Hindi)
+tools/places.py       places per area for the assistant → js/networks/<id>-places.js
+js/assistant.js       the AI assistant (voice or typed commands, English and Hindi) in all three apps
+js/whisper-worker.js  offline speech-to-text (Whisper) in a background thread
+Start-Demo.bat        double-click: starts the server and opens three tabs
 history.html          History page                js/history.js, js/history-session.js
 tools/calibrate.js    headless A/B runner (any area, optional event stopwatch)
 tools/capacity.js     headless capacity A/B

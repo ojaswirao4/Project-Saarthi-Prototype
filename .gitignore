@@ -1,2 +1,6 @@
 tools/month-out/*.log
 data/
+models/
+vendor/transformers/
+vendor/vosk/
+__pycache__/
