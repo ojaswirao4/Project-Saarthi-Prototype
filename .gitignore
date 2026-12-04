@@ -4,3 +4,4 @@ models/
 vendor/transformers/
 vendor/vosk/
 __pycache__/
+keys.env

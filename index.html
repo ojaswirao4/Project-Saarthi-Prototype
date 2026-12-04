@@ -97,7 +97,7 @@
     for (const sel of document.querySelectorAll('form:not([data-role="controller"]) select[name="area"]')) sel.value = m.area;
   });
   document.querySelector('#reset').addEventListener('click', () => {
-    if (!confirm('Clear all advisories, reports and tasks for everyone?')) return;
+    if (!confirm('Start the demo fresh? This clears all advisories, reports, tasks and the assistant\'s memory of the conversation for everyone. (Restarting the server does the same.)')) return;
     HUB.reset();
     document.querySelector('#reset').textContent = 'Cleared';
   });

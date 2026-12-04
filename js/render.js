@@ -82,11 +82,10 @@
       const v = this.view, W = this.W, H = this.H;
       this.base = Math.min(this.cw / W, this.ch / H);
       this.scale = this.base * v.z;
-      // keep the view inside the map
-      const hw = this.cw / 2 / this.scale, hh = this.ch / 2 / this.scale;
+      // move freely: up to half the area's width past each edge (the real map is drawn there too)
       let cx = v.cx == null ? W / 2 : v.cx, cy = v.cy == null ? H / 2 : v.cy;
-      cx = hw * 2 >= W ? W / 2 : Math.min(W - hw, Math.max(hw, cx));
-      cy = hh * 2 >= H ? H / 2 : Math.min(H - hh, Math.max(hh, cy));
+      cx = Math.min(W * 1.5, Math.max(-W * 0.5, cx));
+      cy = Math.min(H * 1.5, Math.max(-H * 0.5, cy));
       if (v.cx != null) { v.cx = cx; v.cy = cy; }
       this.ox = this.cw / 2 - cx * this.scale;
       this.oy = this.ch / 2 - cy * this.scale;
@@ -100,11 +99,10 @@
     zoomAt(clientX, clientY, f) {
       const v = this.view, r = this.canvas.getBoundingClientRect();
       const [wx, wy] = this.toWorld(clientX, clientY);
-      v.z = Math.min(14, Math.max(1, v.z * f));
+      v.z = Math.min(20, Math.max(0.5, v.z * f)); // in close, or out past the whole area
       const s = this.base * v.z;
       v.cx = wx - (clientX - r.left - this.cw / 2) / s;
       v.cy = wy - (clientY - r.top - this.ch / 2) / s;
-      if (v.z === 1) { v.cx = v.cy = null; }
       this.layout();
     }
 
@@ -141,6 +139,19 @@
       else if (window.SAARTHI_BASEMAP) { // the real map under the simulated roads: buildings, apartments, local roads
         const s = this.scale, view = { x0: -this.ox / s, y0: -this.oy / s, x1: (this.cw - this.ox) / s, y1: (this.ch - this.oy) / s };
         window.SAARTHI_BASEMAP.drawCanvas(ctx, sim.net, view, 1 / (s * this.dpr), theme.ground);
+        // where the simulated area ends: outside it the real map is only a picture (no simulated roads), so faded
+        const W = this.W, H = this.H;
+        if (view.x0 < 0 || view.y0 < 0 || view.x1 > W || view.y1 > H) {
+          ctx.save();
+          ctx.globalAlpha = 0.5; ctx.fillStyle = theme.ground;
+          ctx.fillRect(view.x0, view.y0, view.x1 - view.x0, -view.y0); // above
+          ctx.fillRect(view.x0, H, view.x1 - view.x0, view.y1 - H);     // below
+          ctx.fillRect(view.x0, 0, -view.x0, H);                         // left
+          ctx.fillRect(W, 0, view.x1 - W, H);                            // right
+          ctx.globalAlpha = 0.9; ctx.strokeStyle = theme.accent || '#2a6'; ctx.lineWidth = 2 * this.px; ctx.setLineDash([8 * this.px, 6 * this.px]);
+          ctx.strokeRect(0, 0, W, H);
+          ctx.restore();
+        }
       }
       this.evAt = []; // where each ambulance was drawn (the twin's "follow the ambulance" reads it)
       for (const level of [0, 1]) {
@@ -675,10 +686,29 @@
       ctx.fillStyle = theme.label2;
       ctx.textAlign = 'right';
       const credit = window.SAARTHI_BASEMAP ? window.SAARTHI_BASEMAP.credit() : '';
-      ctx.fillText(`Roads © OpenStreetMap contributors${credit ? ` · ${credit}` : ''} · ${this.view.z > 1 ? `${this.view.z.toFixed(1)}× · ` : ''}scroll + Ctrl to zoom, drag to pan`, this.cw - 8, this.ch - 8);
+      ctx.fillText(`Roads © OpenStreetMap contributors${credit ? ` · ${credit}` : ''} · ${this.view.z !== 1 ? `${this.view.z.toFixed(1)}× · ` : ''}scroll or + − to zoom, drag or arrow keys to move`, this.cw - 8, this.ch - 8);
       ctx.restore();
     }
   }
 
   window.Renderer = Renderer;
+
+  // Keyboard, for when there is no mouse or touchpad: arrow keys move the map (Shift: further), + / − zoom, 0 shows
+  // the whole area. Not while typing in a box or a list is open.
+  window.SAARTHI_MAPKEYS = function (canvas, R, moved) {
+    document.addEventListener('keydown', e => {
+      if (e.ctrlKey || e.altKey || e.metaKey || !canvas.offsetParent || !R.scale) return;
+      const el = document.activeElement;
+      if (el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable)) return;
+      const step = e.shiftKey ? 300 : 90, r = canvas.getBoundingClientRect(), mx = r.left + r.width / 2, my = r.top + r.height / 2;
+      const k = e.key;
+      if (k === 'ArrowLeft') R.pan(step, 0); else if (k === 'ArrowRight') R.pan(-step, 0);
+      else if (k === 'ArrowUp') R.pan(0, step); else if (k === 'ArrowDown') R.pan(0, -step);
+      else if (k === '+' || k === '=') R.zoomAt(mx, my, 1.4); else if (k === '-' || k === '_') R.zoomAt(mx, my, 1 / 1.4);
+      else if (k === '0' || k === 'Home') R.resetView();
+      else return;
+      e.preventDefault(); // the page does not scroll as well
+      if (moved) moved();
+    });
+  };
 })();

@@ -203,9 +203,17 @@ ul.field li.empty { color: var(--muted); font-size: 13px; border: 0; }
 :root[data-theme="dark"] .sug .save { color: #34d399; }
 
 /* AI assistant: voice / typed commands */
-.assist-btn { display: inline-flex; align-items: center; gap: 6px; border-color: var(--accent); color: var(--accent); font-weight: 600; }
-.assist-btn svg, .assist-mic svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-.assist { position: fixed; right: 16px; bottom: 16px; z-index: 60; width: min(400px, calc(100vw - 32px)); max-height: min(560px, calc(100vh - 90px)); display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line-2); border-radius: 14px; box-shadow: 0 18px 50px rgba(0,0,0,.22); overflow: hidden; }
+/* the bubble at the bottom right; the panel opens just above it */
+.assist-fab { position: fixed; right: 20px; bottom: 20px; z-index: 61; width: 56px; height: 56px; border-radius: 50%; border: 0; background: var(--accent); color: #fff; cursor: pointer; display: grid; place-items: center; box-shadow: 0 8px 24px rgba(0,0,0,.25); transition: transform .15s ease; }
+/* room at the end of scrolling panels so their last button can scroll clear of the bubble */
+.cside, .cplan { padding-bottom: 84px; }
+.assist-fab:hover { transform: scale(1.06); }
+.assist-fab:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 40%, transparent); outline-offset: 3px; }
+.assist-fab svg { grid-area: 1 / 1; width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.assist-fab .i-x, .assist-fab.open .i-mic { display: none; }
+.assist-fab.open .i-x { display: block; }
+.assist-mic svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.assist { position: fixed; right: 20px; bottom: 88px; z-index: 60; width: min(400px, calc(100vw - 32px)); max-height: min(560px, calc(100vh - 160px)); display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line-2); border-radius: 14px; box-shadow: 0 18px 50px rgba(0,0,0,.22); overflow: hidden; }
 .assist[hidden] { display: none; }
 .assist-h { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line-2); }
 .assist-h b { flex: 1; font-size: 14px; }
@@ -218,6 +226,8 @@ ul.field li.empty { color: var(--muted); font-size: 13px; border: 0; }
 .assist-log .al.bot { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); align-self: flex-start; }
 .assist-log .al.me { background: var(--ink); color: var(--surface); align-self: flex-end; }
 .assist-log .al.interim { opacity: .6; font-style: italic; }
+.assist-log .al.old { opacity: .55; }
+.assist-log .al.sep { align-self: center; background: none; font-size: 11px; opacity: .7; padding: 2px 0; }
 .assist-in { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line-2); }
 .assist-in input { flex: 1; min-width: 0; border: 1px solid var(--line-2); border-radius: 10px; padding: 8px 10px; font: 13px var(--font); background: var(--surface); color: var(--ink); }
 .assist-mic { width: 40px; height: 40px; flex: none; border-radius: 50%; border: 0; background: var(--accent); color: #fff; cursor: pointer; display: grid; place-items: center; }

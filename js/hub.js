@@ -34,6 +34,31 @@
     return me;
   }
 
+  // ------------------------------------------------------------------ a fresh demo
+  // The server starts each run fresh (and Reset demo data starts a new one). Before anything reads the kept
+  // messages, ask the server which run this is (a quick local request): from an older run, they are dropped.
+  function forgetDemo() {
+    try {
+      localStorage.removeItem(LOG_KEY);
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (!/^saarthi-assist-mem-/.test(k)) continue;
+        let learned = {};
+        try { learned = JSON.parse(localStorage.getItem(k) || '{}').learned || {}; } catch (e) { /* unreadable */ }
+        localStorage.setItem(k, JSON.stringify({ learned })); // the assistant forgets the demo, not the names it was taught
+      }
+    } catch (e) { /* storage blocked */ }
+  }
+  if (/^https?:$/.test(location.protocol)) {
+    try {
+      const x = new XMLHttpRequest();
+      x.open('GET', 'api/epoch', false); // synchronous on purpose: the pages draw from the kept messages as they load
+      x.send();
+      const ep = x.status === 200 ? JSON.parse(x.responseText).epoch : null;
+      if (ep && localStorage.getItem('saarthi-epoch') !== ep) { forgetDemo(); localStorage.setItem('saarthi-epoch', ep); }
+    } catch (e) { /* no server: tabs of this browser only */ }
+  }
+
   // ------------------------------------------------------------------ kept messages
   let log = [];
   try { log = JSON.parse(localStorage.getItem(LOG_KEY) || '[]').filter(m => Date.now() - m.at < MAX_AGE); } catch (e) { log = []; }
@@ -52,7 +77,7 @@
     else if (m.type === 'bye') presence.delete(m.from);
     else if (m.type === 'traffic') { traffic.set(m.area, m); }
     else if (KEEP.has(m.type) && !log.some(x => x.id === m.id)) keep(m);
-    if (m.type === 'reset') { log = []; presence.clear(); try { localStorage.removeItem(LOG_KEY); } catch (e) {} }
+    if (m.type === 'reset') { log = []; presence.clear(); forgetDemo(); try { localStorage.removeItem('saarthi-epoch'); } catch (e) {} }
     for (const fn of (handlers[m.type] || []).concat(handlers['*'] || [])) { try { fn(m, local); } catch (e) { console.error(e); } }
   }
 

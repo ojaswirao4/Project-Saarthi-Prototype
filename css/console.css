@@ -27,6 +27,8 @@
 .cmap { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .cv-host { position: relative; flex: 1; min-height: 0; background: var(--map-ground); }
 .cv-host canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+.cv-host canvas { cursor: grab; touch-action: none; }
+.cv-host.panning canvas { cursor: grabbing; }
 .cv-host.picking canvas { cursor: crosshair; }
 .pick-hint {
   position: absolute; left: 50%; top: 10px; transform: translateX(-50%);
@@ -188,3 +190,9 @@
 .alog .empty { color: var(--muted); text-align: center; padding: 18px; }
 .cbar .cfield input { font: inherit; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); }
 @media (max-width: 760px) { .alog th:nth-child(3), .alog td:nth-child(3), .alog th:nth-child(2), .alog td:nth-child(2) { display: none; } }
+
+/* full screen (⛶ or F): the whole console fills the window */
+.console.big, .role-controller .console.big { position: fixed; inset: 0; z-index: 55; height: 100vh; width: 100vw; min-height: 0; border-radius: 0; border: 0; }
+body.console-big { overflow: hidden; }
+.map-note { position: absolute; left: 50%; bottom: 34px; transform: translateX(-50%); max-width: 80%; padding: 8px 12px; border-radius: 8px;
+  background: var(--surface); color: var(--ink); border: 1px solid var(--line-2); box-shadow: var(--shadow); font-size: 13px; z-index: 3; }

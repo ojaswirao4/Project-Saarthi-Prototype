@@ -62,17 +62,20 @@
   const CMDW = new Set('close closed closing band karo kar do crash accident send bhejo bhej take me to go near at by the a an on in of for from hour hours minute minutes min one two three half because due please report advisory show draft all lanes lane yes no ok okay is it this that there here and then with water logging waterlogging protest jam ke ki ka se par pe liye ghante ghanta minat'.split(' '));
   const PH = w => w.replace(/[bpfv]/g, 'b').replace(/[cgjkqsxz]/g, 'k').replace(/[dt]/g, 'd').replace(/[mn]/g, 'm').replace(/[yw]/g, '').replace(/(.)\1+/g, '$1');
   const same = (a, b) => a === b || (a.length >= 3 && b.length >= 3 && lev(a, b) <= (a.length >= 5 ? 1 : 0)) || (a.length >= 4 && b.length >= 4 && (a.startsWith(b) || b.startsWith(a)))
-    || (a.length >= 3 && b.length >= 3 && (() => { const p = PH(a), q = PH(b); return p === q || (p.length >= 4 && q.length >= 4 && lev(p, q) <= 1); })());
+    || (a.length >= 3 && b.length >= 3 && (() => { const p = PH(a), q = PH(b); return p === q || (p.length >= 5 && q.length >= 5 && lev(p, q) <= 1); })()); // one sound off only in longer words: "Kidzania" is not "Agrasen"
   // how well a name (a road, a place) is named in what was said: share of its own words said, in order
   function score(said, name) {
-    const ws = norm(said).split(' ').filter(w => w && !CMDW.has(w)), st = ws.map(ALIAS), nt = tokens(name).filter(t => !GENERIC.has(t));
-    const pr = ws.slice(0, -1).map((w, i) => ALIAS(w + ws[i + 1])); // a name heard as two words: "agra sen", "maha raja"
+    const ws = norm(said).split(' ').filter(w => w && !CMDW.has(w)), nt = tokens(name).filter(t => !GENERIC.has(t));
+    // a common word ("marg", "road", "near") never stands in for a name's own word: "Tulsi Marg" is not "Maharaja"
+    const gen = ws.map(w => GENERIC.has(ALIAS(w))), st = ws.map((w, i) => (gen[i] ? '\u0000' : ALIAS(w)));
+    const pr = ws.slice(0, -1).map((w, i) => (gen[i] || gen[i + 1] ? '\u0000' : ALIAS(w + ws[i + 1]))); // a name heard as two words: "agra sen", "maha raja"
     if (!nt.length) return { s: 0 };
     let hit = 0, order = 0, last = -1, first = -1;
+    const used = new Set(); // each word heard counts for one word of the name
     for (const t of nt) {
-      let k = st.findIndex((x, i) => same(x, t) && i > last - 3);
-      if (k < 0) k = pr.findIndex((x, i) => same(x, t) && i > last - 3);
-      if (k >= 0) { hit++; if (k > last) order++; if (first < 0) first = k; last = k; }
+      let k = st.findIndex((x, i) => !used.has(i) && same(x, t) && i > last - 3), two = false;
+      if (k < 0) { k = pr.findIndex((x, i) => !used.has(i) && !used.has(i + 1) && same(x, t) && i > last - 3); two = k >= 0; }
+      if (k >= 0) { hit++; used.add(k); if (two) used.add(k + 1); if (k > last) order++; if (first < 0) first = k; last = k; }
     }
     return { s: hit / nt.length + order * 0.01, hit, first };
   }
@@ -98,7 +101,14 @@
     if (/\b(an|one|1) hour\b|\bghante (ke )?liye|\bek ghant/.test(t)) return 60;
     return null;
   }
-  const closest = (sel, v) => { const o = [...sel.options].reduce((a, b) => (Math.abs(+b.value - v) < Math.abs(+a.value - v) ? b : a)); sel.value = o.value; sel.dispatchEvent(new Event('change', { bubbles: true })); return +o.value; };
+  // the time said, exactly: a time the list does not have (45 min) is added to it; outside 5 min-10 h, the nearest
+  const closest = (sel, v) => {
+    if (v >= 5 && v <= 600 && ![...sel.options].some(o => +o.value === v)) {
+      const add = document.createElement('option'); add.value = String(v); add.textContent = `${v} min`;
+      const next = [...sel.options].find(o => +o.value > v); sel.insertBefore(add, next || null);
+    }
+    const o = [...sel.options].reduce((a, b) => (Math.abs(+b.value - v) < Math.abs(+a.value - v) ? b : a)); sel.value = o.value; sel.dispatchEvent(new Event('change', { bubbles: true })); return +o.value;
+  };
   const setSel = (sel, value) => { sel.value = value; sel.dispatchEvent(new Event('change', { bubbles: true })); };
   const clickText = (sel, re) => { const b = $$(sel).find(x => re.test(x.textContent.trim()) && !x.disabled && x.offsetParent !== null); if (b) b.click(); return b; };
   const YES = /^(yes|yeah|yep|ya|ok|okay|okey|sure|confirm|confirmed|do it|go ahead|proceed|haan|han|ha|haa|ji|ji haan|theek hai|thik hai|bilkul|kar do|karo|send it|bhej do|bhejo)\b/;
@@ -132,17 +142,76 @@
     return p;
   }
   const muted = () => { try { return localStorage.getItem('saarthi-mute') === '1'; } catch (e) { return false; } };
-  function say(text, cls) { line('bot', text, cls); return speakOnly(text); }
+  function say(text, cls) { line('bot', text, cls); remember('bot', text); return speakOnly(text); }
+  // ------------------------------------------------------------------ memory
+  // Kept in this browser (localStorage, per role), so it lasts across reloads: the conversation, the last road talked
+  // about ("close it", "usko kholo"), the last incident, what was done, and names taught ("Agra road means …").
+  const MEM_KEY = `saarthi-assist-mem-${me.role}`;
+  const blankMem = () => ({ chat: [], road: null, inc: null, done: [], learned: {}, events: [] }); // events: the last incidents, however logged
+  const mem = (() => { try { return Object.assign(blankMem(), JSON.parse(localStorage.getItem(MEM_KEY) || '{}')); } catch (e) { return blankMem(); } })();
+  function saveMem() { mem.chat = mem.chat.slice(-40); mem.done = mem.done.slice(-30); try { localStorage.setItem(MEM_KEY, JSON.stringify(mem)); } catch (e) { /* storage blocked */ } }
+  const areaNow = () => (window.SAARTHI_CONSOLE && window.SAARTHI_CONSOLE.area) || me.area;
+  if (HUB) HUB.on('reset', () => { const learned = mem.learned; Object.assign(mem, blankMem(), { learned }); saveMem(); log.innerHTML = ''; });
+  function remember(who, text) { if (text) { mem.chat.push({ who, text: String(text), t: Date.now() }); saveMem(); } }
+  const hhmm = t => new Date(t).toTimeString().slice(0, 5);
+  // ------------------------------------------------------------------ cloud voice (optional, keys in keys.env on the server)
+  // ElevenLabs reads aloud in the citizen app (a driver listens instead of looking); Deepgram turns everyone's
+  // speech into text (controller, citizen, police); only the citizen app talks back. Without keys, or offline, the browser's voice and the offline speech model are used.
+  const cloud = { tts: false, stt: false };
+  fetch('api/voice', { cache: 'no-store' }).then(r => (r.ok ? r.json() : {})).then(v => { cloud.tts = !!v.tts; cloud.stt = !!v.stt; }).catch(() => {});
+  const cloudTTS = () => me.role === 'citizen' && cloud.tts;
+  const cloudSTT = () => cloud.stt; // Deepgram hears everyone: controller, citizen and police
+  const forSpeech = t => String(t).replace(/[➜✓]/g, '').replace(/[→·]/g, ',').replace(/\s*×\s*/g, ' and ').replace(/\s+/g, ' ').trim();
+  let voiceAudio = null;
+  const ttsCache = new Map();
+  function stopVoice() {
+    try { speechSynthesis.cancel(); } catch (e) { /* no voice */ }
+    if (voiceAudio) { try { voiceAudio.pause(); } catch (e) { /* stopped */ } voiceAudio = null; }
+  }
+  async function elevenSpeak(text) {
+    let url = ttsCache.get(text);
+    if (!url) {
+      const r = await fetch('api/tts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      url = URL.createObjectURL(await r.blob());
+      ttsCache.set(text, url);
+    }
+    stopVoice();
+    const a = voiceAudio = new Audio(url);
+    await new Promise((ok, no) => { a.onended = ok; a.onpause = ok; a.onerror = () => no(new Error('audio')); a.play().catch(no); });
+  }
   function speakOnly(text) {
+    if (me.role !== 'citizen' || muted()) return Promise.resolve(); // only the citizen's phone talks (the driver cannot look); the controller and police read
+
+    const t = forSpeech(text);
+    if (cloudTTS()) return elevenSpeak(t).catch(err => { console.warn('ElevenLabs:', err.message); return browserSpeak(t); });
+    return browserSpeak(t);
+  }
+  // the browser's list of voices arrives a moment after the page opens: wait for it (at most 2 s)
+  const voicesReady = !('speechSynthesis' in window) ? Promise.resolve() : new Promise(ok => {
+    if (speechSynthesis.getVoices().length) return ok();
+    speechSynthesis.addEventListener('voiceschanged', () => ok(), { once: true });
+    setTimeout(ok, 2000);
+  });
+  // Indian voices only, a woman's first: Edge's Neerja (English) / Swara (Hindi), Windows' Heera / Kalpana, then any
+  // Indian voice. An English text with no Indian English voice is read by the Hindi voice (still an Indian accent).
+  function indianVoice(hi) {
+    const vs = speechSynthesis.getVoices(), FEMALE = /neerja|swara|heera|kalpana|ananya|aarohi|female|google/i, MALE = /ravi|hemant|prabhat|madhur|aarav|kunal|\bmale\b/i;
+    const of = l => vs.filter(x => x.lang.replace('_', '-').toLowerCase() === l && !MALE.test(x.name)).sort((a, b) => /natural|online/i.test(b.name) - /natural|online/i.test(a.name));
+    const pick = l => of(l).find(x => FEMALE.test(x.name)); // an Indian woman's voice only (never Ravi or Hemant)
+    return hi ? pick('hi-in') || pick('en-in') : pick('en-in') || pick('hi-in');
+  }
+  async function browserSpeak(text) {
+    if (!('speechSynthesis' in window)) return;
+    await voicesReady;
     return new Promise(done => {
-    if (muted() || !('speechSynthesis' in window)) return done();
     try {
-      speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text.replace(/[→·]/g, ',').replace(/×/g, ' times'));
-      const vs = speechSynthesis.getVoices(), hi = /[ऀ-ॿ]/.test(text);
-      const v = hi ? vs.find(x => x.lang === 'hi-IN') : vs.find(x => x.lang === 'en-IN') || vs.find(x => /^en/.test(x.lang));
-      if (v) u.voice = v;
-      u.lang = v ? v.lang : hi ? 'hi-IN' : 'en-IN'; u.rate = hi ? 1 : 1.05;
+      stopVoice();
+      const u = new SpeechSynthesisUtterance(text), hi = /[ऀ-ॿ]/.test(text);
+      const v = indianVoice(hi);
+      if (!v) { console.warn('No Indian voice in this browser: open the app in Microsoft Edge (Neerja / Swara voices).'); return done(); }
+      u.voice = v;
+      u.lang = v.lang; u.rate = hi ? 1 : 1.05;
       u.onend = u.onerror = () => done();
       speechSynthesis.speak(u);
       setTimeout(done, 15000);
@@ -198,7 +267,7 @@
       startMeter();
     }
     if (!session) return;
-    try { speechSynthesis.cancel(); } catch (e) { /* no voice */ } // never listen over its own voice
+    stopVoice(); // never listen over its own voice
     rec = new SR(); rec.lang = lang; rec.interimResults = true;
     rec.maxAlternatives = retry || /Edg\//.test(navigator.userAgent) ? 1 : 5; // Edge's speech service refuses more than one guess
     rec.continuous = false; // continuous mode makes Edge fail with a "network" error
@@ -241,8 +310,11 @@
   // ------------------------------------------------------------------ offline speech: Whisper on this computer
   // The model (models/, vendor/) is downloaded once with `python tools/get_speech_model.py`. Without it the
   // browser's own online speech service is used instead (listenBrowser above).
-  let haveModel = false, whisper = null, recSession = null;
-  fetch('models/onnx-community/whisper-base/config.json', { method: 'HEAD' }).then(r => { haveModel = r.ok; }).catch(() => {});
+  // Whisper small hears Indian accents and road names better than base (about 8-12 s a command instead of 3);
+  // base is the fallback when small is not downloaded.
+  let haveModel = false, whisper = null, recSession = null, whisperModel = 'onnx-community/whisper-small';
+  const hasModel = m => fetch(`models/${m}/config.json`, { method: 'HEAD' }).then(r => r.ok).catch(() => false);
+  hasModel(whisperModel).then(ok => ok || hasModel(whisperModel = 'onnx-community/whisper-base')).then(ok => { haveModel = ok; });
   const statusEl = () => panel.querySelector('.assist-status');
   function status(text) { const el = statusEl(); if (!el) return; el.hidden = !text; el.textContent = text || ''; }
   function whisperInit() {
@@ -259,7 +331,7 @@
         else if (m.type === 'text') { const j = whisper.jobs.get(m.id); whisper.jobs.delete(m.id); if (j) j(m); }
       };
       w.onerror = err => { whisper.failed = true; status(''); console.warn('Whisper worker:', err.message); for (const j of whisper.jobs.values()) j({ text: '' }); whisper.jobs.clear(); };
-      w.postMessage({ type: 'load' });
+      w.postMessage({ type: 'load', model: whisperModel });
       status(L('Loading the voice model…', 'वॉइस मॉडल लोड हो रहा है…'));
     } catch (err) { whisper.failed = true; }
     return whisper;
@@ -270,18 +342,44 @@
   });
   // what Whisper sometimes "hears" in silence or noise
   const NOISE = /^(\[.*\]|\(.*\)|thank you\.?|thanks for watching\.?|you\.?|bye\.?|okay\.?|\.+|धन्यवाद।?)$/i;
+  const heardLog = []; // the words as heard, before names were corrected (for learning from "no, I meant …")
   function heardText(t) {
+    const raw = t;
+    t = fixNames(applyLearned(t)); // "Tulsi Mark" → "Tulsi Marg": show the names it understood
+    heardLog.push({ raw, fixed: t }); if (heardLog.length > 6) heardLog.shift();
     if (!live) live = line('me', t);
     live.classList.remove('interim'); live.textContent = t;
-    const ns = namesIn(t);
+    const ns = namesIn(t).filter(n => !t.includes(n.name));
     if (ns.length) { const h = document.createElement('span'); h.className = 'al-heard'; h.textContent = `≈ ${ns.map(n => n.name).join(' · ')}`; live.appendChild(h); }
     live = null;
     handle(t, true);
   }
+  // Deepgram (controller, online, when the server has its key): the recording as a WAV, with the area's road and
+  // place names as key terms so it spells them right. null when it cannot be reached (then the offline model).
+  function wavOf(f32, rate) {
+    const b = new ArrayBuffer(44 + f32.length * 2), v = new DataView(b);
+    const str = (o, x) => { for (let i = 0; i < x.length; i++) v.setUint8(o + i, x.charCodeAt(i)); };
+    str(0, 'RIFF'); v.setUint32(4, 36 + f32.length * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true);
+    v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, f32.length * 2, true);
+    for (let i = 0; i < f32.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, f32[i])) * 0x7fff, true);
+    return b;
+  }
+  async function deepgram(audio, rate) {
+    try {
+      const M = mapNames(), kt = [...new Set([...M.roads, ...M.places].map(x => x.name).filter(n => n && n.length > 3))].slice(0, 60);
+      const q = new URLSearchParams({ lang });
+      kt.forEach(k => q.append('kt', k));
+      const r = await fetch(`api/stt?${q}`, { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wavOf(audio, rate) });
+      if (!r.ok) { console.warn('Deepgram: HTTP', r.status); return null; }
+      const j = await r.json();
+      return { text: j.text || '' };
+    } catch (err) { console.warn('Deepgram:', err.message); return null; }
+  }
   async function listenWhisper() {
     if (recSession) { recSession.finish(); return; } // a second press: stop and use what was said so far
-    try { speechSynthesis.cancel(); } catch (e) { /* no voice */ } // never listen over its own voice
-    whisperInit();
+    stopVoice(); // never listen over its own voice
+    if (!cloudSTT()) whisperInit();
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
     catch (e) { say(L('The microphone is blocked or missing. Click the lock icon in the address bar, set Microphone to Allow, reload, and try again. Or type the command.', 'माइक्रोफ़ोन बंद है या नहीं मिला। एड्रेस बार में ताले के निशान से माइक्रोफ़ोन “Allow” कीजिए, पेज रीलोड करके फिर बोलिए।')); return; }
@@ -290,7 +388,7 @@
     mute.gain.value = 0;
     const lvl = panel.querySelector('.assist-level'), bar = lvl.querySelector('i');
     lvl.hidden = false;
-    const track = stream.getAudioTracks()[0]; panel.querySelector('.assist-micname').textContent = `Microphone: ${track && track.label ? track.label : 'default'}`;
+    const track = stream.getAudioTracks()[0]; panel.querySelector('.assist-micname').textContent = `Microphone: ${track && track.label ? track.label : 'default'}${cloudSTT() ? ' · speech to text: Deepgram' : ''}`;
     micBtn.classList.add('on');
     live = line('me', L('…listening, speak now', '…सुन रहा हूँ, बोलिए'), 'interim');
     const chunks = [], pre = [], t0 = performance.now(), rate = ac.sampleRate;
@@ -326,6 +424,7 @@
       } catch (err) { console.warn('Vosk:', err); liveWords(); }
     }); else liveWords();
     function partial() {
+      if (!whisper) return; // Deepgram makes the text: no offline passes while speaking
       if (s.vrec || (vm && performance.now() - t0 < 2500)) return; // Vosk is typing the words
       if (SR && !s.srFailed && (s.srWorks || performance.now() - t0 < 2500)) return; // the browser is showing the words: keep the CPU for the final pass
       if (s.busy || s.done || !whisper.ready || total - s.upTo < rate * 0.9) return;
@@ -379,11 +478,12 @@
       if (covered()) m = { text: s.text };
       else {
         const typed = [...(s.vDone || []), s.vNow || ''].join(' ').replace(/\s+/g, ' ').trim(); // the live words stay until the final text replaces them
-        if (live) live.textContent = typed ? `${typed} …` : s.text ? `${s.text} …` : whisper.ready ? L('…understanding', '…समझ रहा हूँ') : L('…loading the voice model, then understanding', '…वॉइस मॉडल लोड हो रहा है, फिर समझूँगा');
-        m = whisper.failed ? { text: '' } : await transcribe(joined());
+        if (live) live.textContent = typed ? `${typed} …` : s.text ? `${s.text} …` : cloudSTT() || (whisper && whisper.ready) ? L('…understanding', '…समझ रहा हूँ') : L('…loading the voice model, then understanding', '…वॉइस मॉडल लोड हो रहा है, फिर समझूँगा');
+        if (cloudSTT()) m = await deepgram(joined(), rate); // Deepgram; the offline model if it cannot be reached
+        if (!m) { whisperInit(); m = whisper.failed ? { text: '' } : await transcribe(joined()); }
       }
       const t = String(m.text || '').replace(/\s+/g, ' ').trim();
-      if (whisper.failed && SR) { if (live) live.remove(); live = null; status(''); listenBrowser(); return; } // the model could not run here: the browser's speech instead
+      if (whisper && whisper.failed && SR) { if (live) live.remove(); live = null; status(''); listenBrowser(); return; } // the model could not run here: the browser's speech instead
       if (!t || NOISE.test(t)) { if (live) live.remove(); live = null; line('bot', L('I could not make out the words. Tap the mic and say it again.', 'शब्द समझ नहीं आए। माइक दबाकर फिर बोलिए।')); return; }
       heardText(t);
       void rate;
@@ -411,13 +511,18 @@
   }
   // the mic: the offline model when it is on this computer, the browser's speech service otherwise
   function listen() {
-    if (haveModel && !(whisper && whisper.failed) && window.isSecureContext) return listenWhisper();
+    if ((cloudSTT() || (haveModel && !(whisper && whisper.failed))) && window.isSecureContext) return listenWhisper();
     return listenBrowser();
   }
   function open(show = true) {
     panel.hidden = !show;
-    if (show && !log.children.length) line('bot', app.hello); // written, not spoken, so the mic can listen straight away
-    if (show && haveModel) whisperInit(); // start loading the models as soon as the panel opens
+    if (show && !log.children.length) {
+      const recent = mem.chat.filter(c => Date.now() - c.t < 12 * 3600e3).slice(-12); // today's conversation, remembered
+      for (const c of recent) line(c.who, c.text, 'old');
+      if (recent.length) line('bot', L('Earlier today. I remember what we talked about.', 'आज की पिछली बातचीत। मुझे याद है।'), 'sep');
+      line('bot', app.hello); // written, not spoken, so the mic can listen straight away
+    }
+    if (show && haveModel && !cloudSTT()) whisperInit(); // start loading the models as soon as the panel opens
     if (show && haveBrain) brainInit();
     if (show) voskModel(lang);
   }
@@ -434,6 +539,8 @@
     if (!spoken) line('me', said);
     HI = /[ऀ-ॿ]/.test(said) || lang === 'hi-IN';
     lastSpoken = !!spoken;
+    remember('me', said);
+    said = applyLearned(said);
     const t = norm(said);
     if (!t) return;
     if (pending) {
@@ -443,7 +550,13 @@
         if (it) { reply(p.then(it)); return; }
         if (NO.test(t)) { say(L('OK, cancelled. Nothing was changed.', 'ठीक है, रद्द कर दिया। कुछ नहीं बदला।')); return; }
       } else {
-        if (YES.test(t)) { try { p.run(); } catch (err) { console.error(err); say(L('That did not work. Please do it on the screen.', 'यह नहीं हो पाया। कृपया स्क्रीन पर करें।')); } return; }
+        // a change to what was asked ("make it 2 hours", "nahi, aadha ghanta", "because of a protest"): the same
+        // request with the new details, asked once more
+        const fix = p.said && correctionOf(t, p.said);
+        if (fix) { route(norm(fix), fix); return; } // "no, I meant Tulsi Marg": the same request on that road
+        const ch = p.said && changeOf(t);
+        if (ch) { const merged = mergeChange(p.said, ch); route(norm(merged), merged); return; }
+        if (YES.test(t)) { try { p.run(); if (p.said) { mem.done.push({ t: Date.now(), text: p.said, area: areaNow() }); saveMem(); } } catch (err) { console.error(err); say(L('That did not work. Please do it on the screen.', 'यह नहीं हो पाया। कृपया स्क्रीन पर करें।')); } return; }
         if (NO.test(t)) { say(L('OK, cancelled. Nothing was changed.', 'ठीक है, रद्द कर दिया। कुछ नहीं बदला।')); return; }
       } // otherwise: a new command instead
     }
@@ -452,12 +565,16 @@
     if (/(street|normal) map|map view|show map/.test(t) && window.SAARTHI_BASEMAP) { window.SAARTHI_BASEMAP.mode = 'streets'; syncMapSel(); say(L('Street map.', 'स्ट्रीट मैप।')); return; }
     if (/(plain|no) map|roads only/.test(t) && window.SAARTHI_BASEMAP) { window.SAARTHI_BASEMAP.mode = 'off'; syncMapSel(); say(L('Roads only.', 'सिर्फ़ सड़कें।')); return; }
     if (/^(open )?history|records/.test(t)) { const a = $('.apphead a[href^="history.html"]'); if (a) { a.click(); say(L('History opened in a new tab.', 'हिस्ट्री नए टैब में खुल गई।')); return; } }
+    if (memoryTalk(t)) return;
     route(t, said);
   }
   // What was meant: the brain (meaning of the sentence, any phrasing, English / Hindi / Hinglish) picks the action;
   // the action then reads the road, place, time and reason from the sentence. Questions and anything that is not an
   // action are answered from the live situation.
   async function route(t, said) {
+    said = withMemory(said); t = norm(said);
+    lastSaid = said;
+    noteRoad(said);
     const tryAction = text => { try { return app.handle(norm(text), text); } catch (err) { console.error(err); return L('Something went wrong with that command. Please try it on the screen.', 'इस कमांड में गड़बड़ हुई। कृपया स्क्रीन पर करें।'); } };
     let u = null;
     if (haveBrain) { brainInit(); try { u = await understand(said); } catch (err) { console.warn('brain:', err); } }
@@ -473,14 +590,137 @@
     if (!r && u && app.answer && app.answer[u.intent] && u.score >= BRAIN_SURE - 0.03) { reply(app.answer[u.intent]()); return; } // a likely question
     reply(r);
   }
+  // A reply to "…? Say yes or no" that changes a detail instead: a new time and / or reason, no new action
+  let lastSaid = '';
+  const TIME_RE = /\b(for\s+)?(\d+(\.\d+)?|one|ek|two|do|three|teen|tin|four|chaar|char|five|paanch|panch|ten|das|fifteen|pandrah|twenty|bees|thirty|tees|forty|fourty|sixty|saath|ninety|nabbe|an|a|half an?|aadha|adha|aadhe|dedh|derh|dhai|dhaai)\s*(hours?|hrs?|ghante|ghanta|ghanton|minutes?|mins?|min|minat)\b(\s*(ke|ki)\s*liye)?/g;
+  function changeOf(t) {
+    if (tryWords(t)) return null;
+    const min = minutesIn(t), reason = (REASONS.find(([, re]) => re.test(t)) || [])[0];
+    return min || reason ? { min, reason } : null;
+  }
+  function mergeChange(orig, { min, reason }) {
+    let o = norm(orig);
+    if (min) o = `${o.replace(TIME_RE, ' ')} for ${min} minutes`;
+    if (reason) {
+      o = o.replace(/\b(because of|because|due to|kyunki|ki wajah se|ke karan)\b/g, ' ');
+      for (const [, re] of REASONS) o = o.replace(new RegExp(`\\b\\w*(?:${re.source})\\w*\\b`, 'g'), ' ');
+      o = `${o} because of ${reason.toLowerCase()}`;
+    }
+    return o.replace(/\s+/g, ' ').trim();
+  }
+  // ---- memory helpers
+  const allNames = () => { const M = mapNames(); return [...M.roads, ...M.places]; };
+  // the words in a sentence that name a map name ("maharaj agrasen marg" in "close maharaj agrasen marg for an hour")
+  function spanOf(text, name) {
+    const ws = text.split(/\s+/), need = score(text, name).hit || 0, nt = tokens(name);
+    if (!need) return null;
+    for (let len = 1; len <= ws.length; len++)
+      for (let i = 0; i + len <= ws.length; i++) if ((score(ws.slice(i, i + len).join(' '), name).hit || 0) >= need) {
+        let a = i, b = i + len;
+        while (b < ws.length && nt.includes(ALIAS(norm(ws[b])))) b++; // its "Marg", "Road"
+        while (a > 0 && nt.includes(ALIAS(norm(ws[a - 1])))) a--;
+        return [a, b];
+      }
+    return null;
+  }
+  // a name taught, for this area: the next time those words are heard they mean that name
+  function learn(phrase, name) {
+    const a = areaNow(), k = norm(phrase);
+    if (!k || norm(name) === k) return;
+    (mem.learned[a] = mem.learned[a] || {})[k] = name; saveMem(); mapCache = null;
+  }
+  function applyLearned(text) {
+    const taught = Object.entries(mem.learned[areaNow()] || {}).sort((a, b) => b[0].length - a[0].length);
+    for (const [ph, nm] of taught) {
+      const n = norm(text);
+      if (n.includes(norm(nm)) || allNames().some(x => x.name !== nm && norm(x.name).includes(ph) && n.includes(norm(x.name)))) continue; // that name, or a longer one with these words, said in full
+      const re = new RegExp(`(^|[^\\w])${ph.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '[\\s,.-]+')}(?=$|[^\\w])`, 'i');
+      text = text.replace(re, (m, pre) => pre + nm);
+    }
+    return text;
+  }
+  // "no, I meant Tulsi Marg" / "nahi, Dadri Road" / "not that one, Sector 18": the request again with that name in
+  // place of the one understood. If the first name was misheard, those sounds are learnt as the right name.
+  function correctionOf(t, orig) {
+    if (!/^(no|nope|nahi|nahin|na|not|galat|wrong|i meant|i mean|mera matlab|matlab|actually|instead)\b/.test(t)) return null;
+    let rest = t.replace(/^(no|nope|nahi|nahin|na|galat|wrong|actually)\b\s*/, '').replace(/^(not that( one| road)?|i meant|i mean|mera matlab( tha| hai)?|matlab|instead)\b\s*/, '').replace(/\s+(tha|hai|thi|instead)$/, '').trim();
+    if (/\bnot\b.*\bbut\b/.test(rest)) rest = rest.replace(/^.*\bbut\b\s*/, '');
+    if (!rest) return null;
+    const all = allNames(), inOrig = x => [x.name, ...(x.alt || [])].some(n => score(orig, n).s >= 0.99);
+    const now = best(rest, all.filter(x => !inOrig(x)), x => x.name, 0.6);
+    if (!now) return null;
+    const old = best(orig, all.filter(x => x !== now), x => x.name, 0.34);
+    if (!old) return null;
+    const span = spanOf(orig, old.name);
+    if (!span) return null;
+    const h = heardLog.slice().reverse().find(x => norm(x.fixed) === norm(orig)), raw = h ? h.raw : orig; // the words as heard (or typed)
+    const rs = spanOf(raw, old.name), heard = rs ? raw.split(/\s+/).slice(rs[0], rs[1]).join(' ') : null;
+    if (heard && norm(heard) !== norm(old.name) && heard.split(/\s+/).length <= 5) learn(heard, now.name);
+    const ws = orig.split(/\s+/); ws.splice(span[0], span[1] - span[0], now.name);
+    return ws.join(' ');
+  }
+  // "close it", "show that road", "usko kholo": the road talked about last
+  const REF = /\b(it|that road|this road|the same road|same road|that one|there|wahi sadak|wahi road|wahan|vahan|usko|use|isko|ise|us sadak|us road|wo sadak|woh sadak|vo sadak)\b/;
+  const ROAD_VERB = /(close|band|block|shut|show|dikhao|zoom|crash|accident|re ?open|^open|khol|extend|badha|clear|green|report|take me|go to|le chalo|how long|kab tak|kab khul|when)/;
+  function withMemory(said) {
+    const t = norm(said), r = mem.road;
+    if (!r || r.area !== areaNow() || !REF.test(t) || !ROAD_VERB.test(t)) return said;
+    if (namesIn(t).some(n => n.s >= 0.6)) return said; // a name was said
+    const C = window.SAARTHI_CONSOLE;
+    if (C && C.state.pick && C.state.pick.ids && C.state.pick.ids.length && /^(close|band|block|shut)/.test(t)) return said; // the road chosen on the map
+    return t.replace(REF, r.text);
+  }
+  function noteRoad(said) {
+    const ns = namesIn(norm(said)).filter(n => n.s >= 0.6);
+    if (ns.length) { mem.road = { text: ns[0].name, area: areaNow() }; saveMem(); }
+  }
+  // teaching a name, asking what was done, "same for …", forgetting
+  function memoryTalk(t) {
+    const all = allNames();
+    const m = t.match(/^(?:please )?(?:remember (?:that )?)?(?:when i say|if i say|jab (?:main|mai|me) (?:bolu|bolun|kahu|kahun|bolta hoon)|agar (?:main|mai) (?:bolu|bolun))\s+(.+?)\s+(?:i mean|it means|that means|mera matlab|to matlab|matlab)\s+(?:hai\s+)?(.+?)(?:\s+(?:hai|se hai))?$/)
+      || t.match(/^(?:remember (?:that )?)?(.+?)\s+(?:means|ka matlab hai|ka matlab|is the same as|is also called)\s+(.+?)(?:\s+hai)?$/);
+    if (m && all.length && m[1].split(' ').length <= 6) {
+      const it = best(m[2], all, x => x.name, 0.5);
+      if (!it) { say(L(`I could not find “${m[2]}” on this map.`, `“${m[2]}” इस मैप पर नहीं मिला।`)); return true; }
+      learn(m[1], it.name);
+      say(L(`Got it: when you say “${m[1]}”, I will take it as ${it.name}.`, `ठीक है: जब आप “${m[1]}” बोलेंगे, मैं उसे ${it.name} समझूँगा।`));
+      return true;
+    }
+    if (/^(forget everything|forget all|clear (your |the )?memory|reset (your )?memory|sab bhool jao|memory clear)/.test(t)) {
+      Object.assign(mem, blankMem()); saveMem(); mapCache = null;
+      say(L('Done: I have forgotten our conversation and the names you taught me.', 'हो गया: बातचीत और सिखाए नाम भूल गया।')); return true;
+    }
+    if (/^(what (did|have) i (ask|asked|say|said|do|done|close|closed)|what (have|did) (we|you) do(ne)?|what do you remember|my last (command|request)|maine kya (kaha|bola|kiya)|humne kya kiya|kya yaad hai|tumhe kya yaad hai)/.test(t)) {
+      const done = mem.done.filter(d => d.area === areaNow()).slice(-5), taught = Object.entries(mem.learned[areaNow()] || {});
+      const asked = mem.chat.filter(c => c.who === 'me').slice(-6, -1).map(c => c.text);
+      const parts = [];
+      parts.push(done.length ? L(`Done today: ${done.map(d => `${hhmm(d.t)} “${d.text}”`).join('; ')}.`, `आज किया: ${done.map(d => `${hhmm(d.t)} “${d.text}”`).join('; ')}।`)
+        : asked.length ? L(`You last asked: ${asked.map(x => `“${x}”`).join(', ')}.`, `आपने पूछा था: ${asked.map(x => `“${x}”`).join(', ')}।`) : L('We have not done anything yet.', 'अभी कुछ नहीं किया।'));
+      if (mem.road && mem.road.area === areaNow()) parts.push(L(`The road we last talked about: ${mem.road.text}.`, `पिछली बार की सड़क: ${mem.road.text}।`));
+      const evs = (mem.events || []).filter(e => e.area === areaNow()).slice(-3).reverse();
+      if (evs.length) parts.push(L(`Last events: ${evs.map(e => `${e.at} ${e.type === 'closure' ? `${e.where} closed` : `${e.title.toLowerCase()} on ${e.where}`}${e.ended === 'gone' ? ' (no longer in force)' : e.ended ? ` (${e.type === 'closure' ? 'reopened' : 'cleared'} ${e.ended})` : e.until ? ` (until ${e.until})` : ''}`).join('; ')}.`, `पिछली घटनाएँ: ${evs.map(e => `${e.at} ${e.where}`).join('; ')}।`));
+      if (taught.length) parts.push(L(`Names you taught me: ${taught.map(([a, b]) => `“${a}” = ${b}`).join(', ')}.`, `आपके सिखाए नाम: ${taught.map(([a, b]) => `“${a}” = ${b}`).join(', ')}।`));
+      say(parts.join(' ')); return true;
+    }
+    // "do the same for Dadri Road", "same on Sector 18", "wahi Tulsi Marg ke liye"
+    if (/^(do (the )?same|same( thing)?|wahi|vahi|yahi)\b/.test(t)) {
+      const last = [...mem.done].reverse().find(d => d.area === areaNow()), now = best(t, all, x => x.name, 0.6);
+      for (const base of [lastSaid, last && last.text]) { // the last request, else the last thing done
+        if (!base || !now) continue;
+        const old = best(base, all.filter(x => x !== now), x => x.name, 0.34), span = old && spanOf(base, old.name);
+        if (span) { const ws = base.split(/\s+/); ws.splice(span[0], span[1] - span[0], now.name); const cmd = ws.join(' '); route(norm(cmd), cmd); return true; }
+      }
+    }
+    return false;
+  }
   // a clear action word in the sentence itself: the action, not a chat
-  const tryWords = t => /^(close|band|block|shut|send|bhej|draft|crash|ambulance|report|take me|start|end trip|accept|turn)\b/.test(t);
+  const tryWords =t => /^(close|band|block|shut|send|bhej|draft|crash|ambulance|report|take me|start|end trip|accept|turn)\b/.test(t);
   // a reply; a question (yes / no, or which one) is followed by listening again, so no extra mic click
   function reply(r) {
     if (!r) r = L(`Sorry, I did not get that. Try: “${app.examples[0]}”.`, `माफ़ कीजिए, समझ नहीं आया। ऐसे बोलिए: “${app.examples[0]}”।`);
     if (typeof r === 'string') { say(r); return; }
     const done = say(r.say);
-    if (r.confirm) pending = { run: r.confirm };
+    if (r.confirm) pending = { run: r.confirm, said: lastSaid };
     if (r.choose) pending = { choose: r.choose, then: r.then };
     if ((r.confirm || r.choose) && lastSpoken && (SR || haveModel)) done.then(() => { if (!listening && !recSession) listen(); });
   }
@@ -497,7 +737,12 @@
     const nearAt = t => { const k = t.split(' ').findIndex(w => /^(near|at|by|towards|paas|pass|nikat|kareeb|karib|saamne|samne|outside|bahar)$/.test(w)); return k; };
     const bestScore = (t, it) => Math.max(score(t, it.name).s, ...(it.alt || []).map(a => score(t, a).s));
     // the road said, and (if a second road or a place is named) the stretch next to it. { ask } when the road itself was not understood.
-    function roadIn(t) {
+    function roadIn(t) { // and remembered, for "close it", "reopen it" later
+      const r = roadIn0(t);
+      if (r && r.name && !r.ask) { mem.road = { text: r.near ? `${r.name} near ${r.near}` : r.name, area: areaNow() }; saveMem(); }
+      return r;
+    }
+    function roadIn0(t) {
       const all = roadNames(), a = best(t, all), pl = placeIn(t);
       // a place: "the road near DLF Mall", "Dadri Road near the Max Hospital", "crash at Sector 18"
       if (pl && (!a || bestScore(t, pl) > bestScore(t, a) || nearAt(t) >= 0)) {
@@ -529,6 +774,7 @@
     // log it, then send the drafted advisory straight away (one "yes" for both, unless asked not to)
     function submitAndSend(t, what, whatHi) {
       $('#f-new button[type="submit"]').click();
+      const made = (CON().incidents || [])[0]; if (made) { mem.inc = { id: made.id, area: areaNow() }; saveMem(); }
       after(350, () => {
         if (noAdvisory(t) || $('#p-draft').hidden) { say(L(`${what}. The advisory draft is open: say “send advisory” when ready.`, `${whatHi}। एडवाइज़री का ड्राफ़्ट खुला है: भेजने के लिए “एडवाइज़री भेजो” बोलिए।`)); return; }
         const title = $('#d-title').value; $('#d-send').click();
@@ -550,7 +796,8 @@
         const f2 = $('#f-new');
         if ([...f2.reason.options].some(o => o.value === reason)) setSel(f2.reason, reason);
         const m = closest(f2.mins, mins), where = siteName || (r.near ? `${r.name} near ${r.near}` : r.name), [s, sh] = andSend(t);
-        return ask(`Close ${where} for ${m} minutes (${reason})${s}?`, `${where} ${m} मिनट के लिए बंद करूँ (${RHI[reason] || reason})${sh}?`, () => submitAndSend(t, `Done: ${where} is closed`, `हो गया: ${where} बंद है`));
+        const [pe, ph] = pastNote(where);
+        return ask(`Close ${where} for ${m} minutes (${reason})${s}?${pe}`, `${where} ${m} मिनट के लिए बंद करूँ (${RHI[reason] || reason})${sh}?${ph}`, () => submitAndSend(t, `Done: ${where} is closed`, `हो गया: ${where} बंद है`));
       };
       if (site) return go(null, site.key, site.name);
       const r = roadIn(t);
@@ -565,7 +812,8 @@
         if (/\b(all|both|poori|puri|sab|saari|sari)\b/.test(t)) setSel(f.lanes, 'all');
         const m = minutesIn(t); if (m) closest(f.mins, m);
         const where = r.near ? `${r.name} near ${r.near}` : r.name, all = f.lanes.value === 'all', [s, sh] = andSend(t);
-        return ask(`Log a crash on ${where}, blocking ${all ? 'all lanes' : 'one lane'}${s}?`, `${where} पर एक्सीडेंट दर्ज करूँ (${all ? 'सारी लेन' : 'एक लेन'} बंद)${sh}?`, () => submitAndSend(t, `Crash logged on ${where}`, `${where} पर एक्सीडेंट दर्ज हो गया`));
+        const [pe, ph] = pastNote(where);
+        return ask(`Log a crash on ${where}, blocking ${all ? 'all lanes' : 'one lane'}${s}?${pe}`, `${where} पर एक्सीडेंट दर्ज करूँ (${all ? 'सारी लेन' : 'एक लेन'} बंद)${sh}?${ph}`, () => submitAndSend(t, `Crash logged on ${where}`, `${where} पर एक्सीडेंट दर्ज हो गया`));
       };
       const r = roadIn(t);
       if (!r) return L('Where is the crash? Say for example: “crash on Dadri Road, all lanes”.', 'एक्सीडेंट कहाँ है? ऐसे बोलिए: “दादरी रोड पर एक्सीडेंट, सारी लेन”।');
@@ -597,6 +845,74 @@
       const [s, sh] = andSend(t);
       return ask(`Close ${where}${f.mins ? ` for ${f.mins.value} minutes` : ''}${s}?`, `${where}${f.mins ? ` ${f.mins.value} मिनट के लिए` : ''} बंद करूँ${sh}?`, () => submitAndSend(t, 'Done: the road is closed', 'हो गया: सड़क बंद है'));
     }
+    // incidents in force, and which one is meant: the road named, else the one talked about last, else the only one
+    const clock = t => window.SAARTHI.fmtClock(t).slice(0, 5);
+    const activeIncs = () => ((CON() && CON().incidents) || []).filter(i => !i.done && i.type !== 'ambulance');
+    function incidentFor(t) {
+      const incs = activeIncs(); if (!incs.length) return null;
+      const ns = namesIn(t).filter(n => n.s >= 0.6);
+      if (ns.length) return incs.find(i => ns.some(n => i.where.includes(n.name) || n.name.includes(i.where.split(' near ')[0]))) || best(t, incs, i => i.where, 0.6) || { none: ns[0].name };
+      const last = mem.inc && mem.inc.area === areaNow() && incs.find(i => i.id === mem.inc.id);
+      return last || (incs.length === 1 ? incs[0] : null);
+    }
+    // Every incident (logged by voice or on the screen) is remembered as an event: what, where, when, until when,
+    // when it was cleared. Kept across reloads, so a new request on the same road brings up what happened there.
+    const today = () => new Date().toDateString();
+    function syncEvents() {
+      const C = CON(); if (!C || !C.incidents || !C.sim) return;
+      const a = areaNow(); let ch = false;
+      for (const inc of C.incidents) {
+        const key = `${today()}|${a}|${inc.id}|${Math.round(inc.at)}`;
+        let e = mem.events.find(x => x.key === key);
+        if (!e) { mem.events.push(e = { key, area: a, day: today(), at: clock(inc.at), type: inc.type, title: inc.title, where: inc.where, reason: inc.reason || null, until: inc.until != null ? clock(inc.until) : null, ended: null, sent: !!inc.sent }); ch = true; }
+        if (!inc.done && inc.until != null && clock(inc.until) !== e.until) { e.until = clock(inc.until); ch = true; }
+        if (inc.done && !e.ended) { e.ended = inc.until != null ? clock(inc.until) : clock(C.sim.t); ch = true; }
+        if (!!inc.sent !== e.sent) { e.sent = !!inc.sent; ch = true; }
+      }
+      const live = new Set(C.incidents.map(inc => `${today()}|${a}|${inc.id}|${Math.round(inc.at)}`));
+      for (const e of mem.events) if (e.area === a && !e.ended && !live.has(e.key)) { e.ended = 'gone'; ch = true; } // the twin restarted (a reload): not in force any more
+      if (ch) { mem.events = mem.events.slice(-12); saveMem(); }
+    }
+    setInterval(syncEvents, 3000);
+    const evWhat = e => (e.type === 'closure' ? `${e.where} closed${e.reason ? ` (${e.reason.toLowerCase()})` : ''}` : e.type === 'crash' ? `crash on ${e.where}` : e.type === 'ambulance' ? `ambulance ${e.where}` : `event crowd at ${e.where}`);
+    const evText = e => `${e.day === today() ? '' : 'on ' + e.day.slice(4, 10) + ' '}at ${e.at} ${evWhat(e)}${e.ended === 'gone' ? ', no longer in force' : e.ended ? `, ${e.type === 'closure' ? 'reopened' : 'cleared'} ${e.ended}` : e.until ? `, until ${e.until}` : ''}`;
+    const evTextHi = e => `${e.at} बजे: ${e.where} पर ${e.reason ? (RHI[e.reason] || e.reason) : e.type === 'crash' ? 'एक्सीडेंट' : e.type === 'ambulance' ? 'एम्बुलेंस' : 'घटना'}${e.ended === 'gone' ? ', अब लागू नहीं' : e.ended ? `, ${e.ended} पर खुला` : ''}`;
+    const pastOn = name => { syncEvents(); const n = norm(String(name).split(' near ')[0]); return mem.events.filter(e => e.area === areaNow() && (norm(e.where).includes(n) || n.includes(norm(e.where).split(' near ')[0]))).slice(-2).reverse(); };
+    // a request on a road where something happened before: said in the same breath
+    const pastNote = name => { const p = pastOn(name); return p.length ? [` Earlier here: ${p.map(evText).join('; ')}.`, ` पहले यहाँ: ${p.map(evTextHi).join('; ')}।`] : ['', '']; };
+    function recentEvents(t) {
+      syncEvents();
+      const ns = namesIn(t).filter(n => n.s >= 0.6), all = mem.events.filter(e => e.area === areaNow());
+      const list = (ns.length ? all.filter(e => ns.some(n => norm(e.where).includes(norm(n.name)))) : all).slice(-3).reverse();
+      if (!list.length) return ns.length ? L(`Nothing has happened on ${ns[0].name} that I know of.`, `${ns[0].name} पर मेरी जानकारी में कुछ नहीं हुआ।`) : L('No incidents yet that I know of.', 'अभी तक कोई घटना नहीं।');
+      return L(`The last ${list.length > 1 ? list.length + ' events' : 'event'}${ns.length ? ` on ${ns[0].name}` : ''}: ${list.map(evText).join('; ')}.`, `पिछली घटनाएँ: ${list.map(evTextHi).join('; ')}।`);
+    }
+    // roads drawn on the map but not closed: "open it", "remove the marking" takes the drawing away
+    const drawn = () => { const p = CON() && CON().state.pick; return p && p.ids && p.ids.length ? p : null; };
+    function clearDrawn() { const b = $('#f-new [data-act="clear"]'); if (b) b.click(); else { CON().state.pick.ids = []; CON().renderList(); } return L('Removed the roads marked on the map. Nothing was closed there.', 'मैप पर निशान लगी सड़कें हटा दीं। वहाँ कुछ बंद नहीं था।'); }
+    const untilText = inc => L(`${inc.where}: ${inc.title.toLowerCase()} until ${clock(inc.until)}, ${Math.max(0, Math.round((inc.until - CON().sim.t) / 60))} minutes from now.`,
+      `${inc.where}: ${clock(inc.until)} तक, अभी से ${Math.max(0, Math.round((inc.until - CON().sim.t) / 60))} मिनट।`);
+    const notClosed = (i, verb) => (i && i.none ? L(`${i.none} is not closed: nothing is in force there.`, `${i.none} बंद नहीं है।`)
+      : activeIncs().length ? L(`Which one should I ${verb}? In force: ${activeIncs().map(x => x.where).join('; ')}.`, `कौन सा? चालू: ${activeIncs().map(x => x.where).join('; ')}।`)
+        : L('Nothing is closed right now.', 'अभी कुछ भी बंद नहीं है।'));
+    function reopen(inc) {
+      return ask(`Reopen ${inc.where} now (${inc.title.toLowerCase()})?`, `${inc.where} अभी खोल दूँ?`, () => {
+        const b = $(`#c-list button[data-a="end"][data-id="${inc.id}"]`);
+        if (b) b.click(); else { CON().endIncident(inc); CON().act(`${inc.title}: ${inc.where}`, '', 'Marked cleared', inc.at); CON().renderList(); }
+        say(L(`Done: ${inc.where} is open again.`, `हो गया: ${inc.where} फिर से खुल गया।`));
+      });
+    }
+    function extend(inc, m) {
+      if (inc.type === 'event') return L('An event crowd cannot be extended by voice yet. Please change it on the screen.', 'इवेंट को आवाज़ से नहीं बढ़ा सकते। स्क्रीन पर बदलिए।');
+      const old = inc.until, until = old + m * 60;
+      return ask(`Keep ${inc.where} closed ${m} minutes longer, until ${clock(until)}?`, `${inc.where} ${m} मिनट और बंद रखूँ, ${clock(until)} तक?`, () => {
+        inc.until = until; if (inc.closure) inc.closure.until = until; if (inc.link && inc.link.blockage) inc.link.blockage.until = until;
+        CON().sim.addLog(`Controller: ${inc.title.toLowerCase()} at ${inc.where} extended to ${clock(until)}`, 'info');
+        CON().act(`${inc.title}: ${inc.where}`, '', `Extended to ${clock(until)}`, null); CON().renderList(); CON().renderLog();
+        mem.inc = { id: inc.id, area: areaNow() }; saveMem();
+        say(L(`Done: ${inc.where} stays closed until ${clock(until)}.${inc.sent ? ` The advisory already sent told drivers ${clock(old)}.` : ''}`, `हो गया: ${inc.where} ${clock(until)} तक बंद रहेगा।`));
+      });
+    }
     const queueBtn = re => $$('.cside button').find(b => re.test(b.textContent.trim()) && b.offsetParent !== null);
     return {
       hello: 'Hello! Tell me what to do, for example “close Lieutenant Vijyant Thapar Marg near Tulsi Marg for one hour because of waterlogging”. Hindi works too.',
@@ -614,6 +930,10 @@
         { name: 'show', prefix: 'show', say: ['show me Tulsi Marg on the map', 'where is Max Hospital', 'zoom to Dadri Road', 'Tulsi Marg dikhao', 'मैप पर दिखाओ'] },
         { name: 'q_status', say: ['what is happening right now', 'how is the traffic', 'give me a summary of the situation', 'is everything ok in the area', 'kya chal raha hai', 'traffic kaisa hai abhi', 'क्या हाल है', 'स्थिति बताओ'] },
         { name: 'q_reports', say: ['are there any reports', 'how many reports are open', 'what needs my attention', 'any complaints from the field', 'koi report aayi hai', 'कितनी रिपोर्ट आई हैं'] },
+        { name: 'reopen', prefix: 'reopen', say: ['reopen the road', 'open Tulsi Marg again', 'lift the closure', 'the road can be opened now', 'road khol do', 'सड़क खोल दो'] },
+        { name: 'extend', prefix: 'extend', say: ['keep it closed for 30 more minutes', 'extend the closure by an hour', 'aur aadha ghanta band rakho', 'closure badha do ek ghanta'] },
+        { name: 'q_past', say: ['what happened earlier', 'tell me the last few incidents', 'has anything happened on Tulsi Marg before', 'pehle kya hua tha', 'पिछली घटनाएँ बताओ'] },
+        { name: 'q_until', say: ['how long will it stay closed', 'when will the road open', 'kab tak band rahega', 'कब खुलेगा'] },
         { name: 'q_closures', say: ['which roads are closed', 'what incidents are going on', 'is any road blocked', 'kaun si sadak band hai', 'कौन सी सड़क बंद है'] },
         { name: 'q_field', say: ['which officers are on duty', 'where are the police', 'is any officer free', 'kitne police wale hain', 'पुलिस कहाँ है'] },
         { name: 'greet', say: ['hello', 'hi there', 'good morning', 'namaste', 'नमस्ते', 'hey saarthi'] },
@@ -633,6 +953,8 @@
           if (!q.length) return L('No reports or alerts waiting. Everything is handled.', 'कोई रिपोर्ट या अलर्ट बाकी नहीं है।');
           return L(`${q.length} waiting: ${q.slice(0, 3).join(' · ')}. Say “draft advisory for the report” or “send officer”.`, `${q.length} बाकी: ${q.slice(0, 3).join(' · ')}। “रिपोर्ट से एडवाइजरी बनाओ” या “पुलिस भेजो” बोलिए।`);
         },
+        q_past() { return recentEvents(norm(lastSaid)); },
+        q_until() { const inc = incidentFor(norm(lastSaid)); return inc && !inc.none ? untilText(inc) : notClosed(inc); },
         q_closures() {
           const incs = (CON().incidents || []).filter(i => !i.done);
           if (!incs.length) return L('No road is closed and no incident is in force right now.', 'अभी कोई सड़क बंद नहीं है और कोई घटना नहीं चल रही।');
@@ -691,8 +1013,28 @@
           b.click(); return L(`${b.textContent.trim()}: the task is on the officer’s phone.`, `${b.textContent.trim()}: काम अफ़सर के फ़ोन पर पहुँच गया।`);
         }
         if (/^(dismiss|ignore|acknowledge|ack|hatao)\b/.test(t)) { const b = queueBtn(/^(Dismiss|Acknowledge)$/); if (!b) return L('Nothing to dismiss.', 'हटाने को कुछ नहीं है।'); b.click(); return L('Done.', 'हो गया।'); }
+        if (minutesIn(t) && /\b(extend|extended|badha|badhao|badhado|badha do|another|more|aur|additional|longer)\b/.test(t)) { const inc = incidentFor(t); if (inc && !inc.none) return extend(inc, minutesIn(t)); if (activeIncs().length) return notClosed(inc, 'extend'); }
+        syncEvents();
+        if (/\b(remove|clear|delete|erase|hatao|hata do|mitao|mita do|saaf)\b.*\b(mark|marks|marking|markings|demarcation|lines?|drawing|drawn|selection|selected|nishan|nishaan)\b|\b(mark|marking|demarcation|nishan|nishaan|lines?)\b.*\b(hatao|hata do|mitao|remove|clear)\b/.test(t)) {
+          if (drawn()) return clearDrawn();
+          const inc = incidentFor(t); if (inc && !inc.none) return reopen(inc);
+          return L('There is nothing marked on the map right now.', 'अभी मैप पर कुछ निशान नहीं है।');
+        }
+        if (/^(re ?open|open|khol|lift|remove the closure|mark (it )?(as )?clear)|\b(reopen|re open|open (it )?again|open the (way|road)|khol do|kholo|khol de|khol dijiye|band hatao|chalu kar|chalu karo|lift the closure|remove the closure|rasta khol|raasta khol)\b/.test(t)) {
+          const inc = incidentFor(t);
+          if (inc && !inc.none) return reopen(inc);
+          if (drawn()) return clearDrawn(); // marked on the map but never closed: take the marking away
+          return notClosed(inc, 'reopen');
+        }
+        if (/\b(what happened|happened (before|earlier)|earlier (incidents?|events?)|previous (incidents?|events?)|past (incidents?|events?)|last (few |2 |3 |two |three )?(incidents?|events?)|recent (incidents?|events?)|history of|did (anything|something) happen|pehle kya hua|pichli (ghatna|ghatnaye|ghatnayein)|kya hua tha)\b/.test(t)) return recentEvents(t);
+        if (/\b(how long|until when|till when|when will|kab tak|kab khul|kitni der)\b/.test(t)) { const inc = incidentFor(t); if (inc && !inc.none) return untilText(inc); if (inc) return notClosed(inc); }
         if (/ambulance|ambulence|emergency/.test(t)) return ambulance(t);
         if (/crash|accident|takkar|collision|ghatna/.test(t)) return crash(t);
+        const asking = /^(which|what|whats|is|are|any|list|tell|kaun|kaunsi|kaun si|kya|koi|kitne|kitni)\b|\?$|\b(kaun|kaunsi|konsi) (si )?(sadak|sarak|road)/.test(t) && !/^(is|are)\b.*\b(please|kar|karo|kardo)\b/.test(t);
+        if (asking && /(closed|closures?|blocked|band hai|band hain|incidents?)\b/.test(t)) { // a question about closures, not a command
+          if (namesIn(t).some(n => n.s >= 0.6)) { const inc = incidentFor(t); return inc && !inc.none ? untilText(inc) : notClosed(inc || { none: namesIn(t)[0].name }); }
+          return app.answer.q_closures();
+        }
         if (/(close|band|block|shut|barricade|closure)/.test(t) || REASONS.some(([, re]) => re.test(t))) return closure(t);
         if (/show|dikhao|zoom|where is|kaha/.test(t)) {
           if (/report|flag/.test(t)) { const b = queueBtn(/^Show$/); if (b) { b.click(); return L('Showing it on the map.', 'मैप पर दिखा रहा हूँ।'); } }
@@ -773,8 +1115,12 @@
           const kb = $(`button[data-k="${k}"]`); if (kb) kb.click();
           const sel = $('#r-road');
           if (sel) {
-            const o = best(t, [...sel.options].map(x => ({ name: x.textContent, v: x.value })), x => x.name, 0.5);
+            const opts = [...sel.options].map(x => ({ name: x.textContent, v: x.value })), o = best(t, opts, x => x.name, 0.5);
             if (o) setSel(sel, o.v);
+            else { // a road was named that is not near the officer: say so, do not report it on another road
+              const named = namesIn(t).find(n => n.s >= 0.6 && !opts.some(x => x.name.includes(n.name)));
+              if (named) return L(`${named.name} is not near you: a report goes from the roads around you (${[...new Set(opts.map(x => x.name.split(' → ')[0]))].slice(0, 4).join(', ')}).`, `${named.name} आपके पास नहीं है: रिपोर्ट आपके आसपास की सड़कों से जाती है।`);
+            }
           }
           const note = (said.match(/\b(?:saying|note|that|ki)\b(.*)$/i) || [])[1];
           if (note && $('#r-note')) $('#r-note').value = note.trim();
@@ -926,6 +1272,11 @@
     const addPlace = (name, x, y, kind, alt) => { if (!name || seen.has(name.toLowerCase())) return; seen.add(name.toLowerCase()); places.push({ name, x, y, kind, alt: (alt || []).filter(Boolean) }); };
     for (const l of sim.net.labels || []) if (l.text && !l.offmap) addPlace(l.text, l.x, l.y, l.kind, SAY_PLACE[l.text]);
     for (const p of P.places) addPlace(p.name, p.x, p.y, p.kind, [p.hi, ...(SAY_PLACE[p.name] || [])]);
+    const every = [...roads.keys(), ...places.map(p => p.name)];
+    for (const [ph, nm] of Object.entries(mem.learned[areaNow()] || {})) { // a taught name, unless it is also part of another name ("dadri" in Dadri Road)
+      const it = roads.get(nm) || places.find(p => p.name === nm);
+      if (it && !every.some(x => x !== nm && norm(x).includes(ph))) it.alt = [...(it.alt || []), ph];
+    }
     mapCache = { sim, roads: [...roads.values()], places, names: [...roads.keys(), ...places.map(p => p.name)] };
     return mapCache;
   }
@@ -951,6 +1302,44 @@
     if (b) out.push({ name: b.name, s: score(t, b.name).s });
     return out;
   }
+  // what was heard, with a misheard road or place name written as the map's name: the shortest run of words that
+  // sounds like the whole name ("Maharaja Ghras and Marg" → "Maharaja Agrasen Marg"). English text only.
+  function fixNames(t) {
+    if (/[ऀ-ॿ]/.test(t)) return t;
+    const M = mapNames(), ws = t.split(' '), taken = ws.map(() => false), edits = [];
+    const free = (a, b) => taken.slice(a, b).every(x => !x);
+    // every map name some of whose words were heard, longest and best-heard first
+    const cands = [...M.roads, ...M.places].map(x => ({ name: x.name, r: score(t, x.name) })).filter(c => c.r.hit && c.r.s >= 0.3)
+      .sort((a, b) => (b.r.s >= 0.99) - (a.r.s >= 0.99) || tokens(b.name).length - tokens(a.name).length || b.r.s - a.r.s);
+    for (const { name, r } of cands) {
+      const nameToks = tokens(name), nameWords = new Set(norm(name).split(' '));
+      let at = null; // the shortest run of words that holds what was heard of the name
+      for (let len = 1; len <= ws.length && !at; len++)
+        for (let i = 0; i + len <= ws.length; i++) if (free(i, i + len) && (score(ws.slice(i, i + len).join(' '), name).hit || 0) >= r.hit) { at = [i, i + len]; break; }
+      if (!at) continue;
+      // a name with one word of its own must be heard nearly exactly ("marked" is not Atta Market, "Tulsi" is Tulsi Marg)
+      const own = nameToks.filter(x => !GENERIC.has(x));
+      if (own.length === 1 && !ws.slice(at[0], at[1]).some(w => ALIAS(norm(w)) === own[0])) continue;
+      // take in a short word of the name that the scoring skips ("Mark" for Marg, "Road")
+      const part = w => { const k = ALIAS(norm(w)); return k.length >= 2 && nameToks.some(x => x.length >= 2 && same(k, x)); };
+      while (at[1] < ws.length && !taken[at[1]] && part(ws[at[1]])) at[1]++;
+      while (at[0] > 0 && !taken[at[0] - 1] && part(ws[at[0] - 1])) at[0]--;
+      if (r.s < 0.99) {
+        // part of the name heard: only when the words run on to the name's last word ("Maharaja Ghras and Marg")
+        const last = nameToks[nameToks.length - 1], first = nameToks.find(x => !GENERIC.has(x));
+        if (!first || !same(ALIAS(norm(ws[at[0]])), first)) continue; // and it must start with the name's first word
+        let j = at[1], ok = false;
+        for (; j < Math.min(ws.length, at[1] + 3) && !taken[j]; j++) { const k = ALIAS(norm(ws[j])); if (k && same(k, last)) { ok = true; break; } }
+        if (!ok || at[1] - at[0] < 1) continue;
+        at[1] = j + 1;
+      }
+      for (let i = at[0]; i < at[1]; i++) taken[i] = true;
+      if (ws.slice(at[0], at[1]).every(w => nameWords.has(norm(w)))) continue; // said right already ("DLF Mall")
+      edits.push([at[0], at[1], name + ((ws[at[1] - 1].match(/[.,!?;:]+$/) || [''])[0])]);
+    }
+    for (const [a, b, s] of edits.sort((x, y) => y[0] - x[0])) ws.splice(a, b - a, s);
+    return ws.join(' ');
+  }
   // ------------------------------------------------------------------ the brain (offline AI, js/brain-worker.js)
   let haveBrain = false;
   fetch('models/Xenova/multilingual-e5-small/config.json', { method: 'HEAD' }).then(r => { haveBrain = r.ok; if (haveBrain && !panel.hidden) brainInit(); }).catch(() => {});
@@ -974,8 +1363,9 @@
   const brainCall = msg => new Promise(res => { const id = ++brain.id; brain.jobs.set(id, { res }); brain.w.postMessage({ ...msg, id }); });
   // the example sentences of every action, as meaning vectors (once)
   function exemplars() {
+    if (brain.exFor !== areaNow()) { brain.exFor = areaNow(); brain.exReady = null; } // another area: its own names
     if (!brain.exReady) brain.exReady = (async () => {
-      const list = app.intents.flatMap(i => i.say.map(s => ({ intent: i.name, s })));
+      const list = app.intents.flatMap(i => i.say.map(s => ({ intent: i.name, s }))).concat(mapExamples());
       const m = await brainCall({ type: 'embed', texts: list.map(x => x.s) });
       if (!m.vectors) throw new Error(m.error || 'no vectors');
       list.forEach((x, k) => { x.v = m.vectors[k]; });
@@ -983,6 +1373,25 @@
       return list;
     })().catch(err => { brain.exReady = null; throw err; });
     return brain.exReady;
+  }
+  // sentences for each action made with this area's own names, so the meaning model knows how commands on this map
+  // sound ("Mahamaya Flyover band karo", "take me to Rajiv Chowk")
+  const NAME_TEMPL = {
+    close: ['close {r} for one hour', '{r} band karo', 'block {r} because of waterlogging'], crash: ['accident on {r}', '{r} par takkar hui hai'],
+    show: ['show {p} on the map', '{r} dikhao'], ambulance: ['send an ambulance to {h}'], reopen: ['reopen {r}', '{r} khol do'],
+    extend: ['keep {r} closed for 30 more minutes'], go: ['take me to {p}', 'mujhe {p} jana hai', 'navigate to {r}'],
+    report: ['report waterlogging on {r}', '{r} par jam hai'], green: ['green for {r} for five minutes'],
+  };
+  function mapExamples() {
+    const M = mapNames(); if (!M.roads.length) return [];
+    const roads = M.roads.slice().sort((a, b) => b.links.length - a.links.length).slice(0, 6).map(x => x.name);
+    const places = M.places.slice(0, 6).map(x => x.name), hosp = M.places.filter(x => /hospital|medical|clinic/i.test(x.name)).map(x => x.name);
+    const out = [];
+    for (const i of app.intents) (NAME_TEMPL[i.name] || []).forEach((tp, k) => {
+      const pool = /\{h\}/.test(tp) ? hosp : /\{p\}/.test(tp) ? places : roads;
+      for (let j = 0; j < Math.min(3, pool.length); j++) out.push({ intent: i.name, s: tp.replace(/\{[rph]\}/, pool[(k * 3 + j) % pool.length]) });
+    });
+    return out;
   }
   // which action a sentence means: the closest example sentences (best and second-best action, cosine)
   async function understand(said) {
@@ -998,31 +1407,39 @@
   const app = me.role === 'controller' ? controllerApp() : me.role === 'police' ? policeApp() : citizenApp();
   panel.querySelector('.assist-ex').innerHTML = `<span>Try:</span>${app.examples.map(x => `<button>${esc(x)}</button>`).join('')}`;
 
-  // the button in the header, and Ctrl + M to talk
+  // the round bubble at the bottom right (opens the panel above it), and Ctrl + M to talk
   function mount() {
     document.body.appendChild(panel);
     setLang(lang);
-    const head = $('.apphead .sp');
     const b = document.createElement('button');
-    b.className = 'btn btn-sm assist-btn'; b.title = 'AI assistant: give instructions by voice (Ctrl + M)';
-    b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>Assistant';
-    b.addEventListener('click', () => { if (panel.hidden) { open(true); listen(); } else open(false); });
-    if (head) head.after(b); else document.body.appendChild(b);
+    b.className = 'assist-fab'; b.title = 'AI assistant: give instructions by voice (Ctrl + M)'; b.setAttribute('aria-label', b.title);
+    b.innerHTML = '<svg class="i-mic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><svg class="i-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+    b.addEventListener('click', () => { if (panel.hidden) { open(true); listen(); } else panel.querySelector('[data-close]').click(); });
+    new MutationObserver(() => b.classList.toggle('open', !panel.hidden)).observe(panel, { attributes: true, attributeFilter: ['hidden'] });
+    document.body.appendChild(b);
   }
-  // a suggested way round pops up on the citizen's phone: read it out and take a spoken yes / no
+  // The citizen's phone: every notification is read aloud as it pops up (ElevenLabs when set up), so a driver need
+  // not look at the screen. A suggested way round also opens the assistant and takes a spoken yes / no.
+  let notices = Promise.resolve();
   if (me.role === 'citizen') new MutationObserver(() => {
-    const card = $$('.push:not(.out)').find(p => !p.dataset.spoken && /Take suggested route/.test(p.textContent));
-    if (!card) return;
-    card.dataset.spoken = '1';
-    if (panel.hidden) return;
-    const body = (card.querySelector('p') || {}).textContent || '';
-    const title = (card.querySelector('b') || {}).textContent || 'Advisory', rest = body.split('\n').slice(1, 3).join(' ');
-    HI = HI || lang === 'hi-IN';
-    const spoken = say(L(`${title}. ${rest} Say “yes” to take the way round, or “no” to keep your route.`, `आगे रास्ते पर रुकावट: ${title}। ${rest} दूसरा रास्ता लेने के लिए “हाँ”, अपना रास्ता रखने के लिए “नहीं” बोलिए।`));
-    pending = { run: () => { const b = $$('.push button').find(x => /Take suggested route/.test(x.textContent)) || $('#s-take'); if (b) b.click(); say(L('Done: you are on the suggested route.', 'हो गया: अब आप सुझाए गए रास्ते पर हैं।')); } };
-    if (SR || haveModel) spoken.then(() => { if (!listening && !recSession) listen(); }); // listen once it has been read out
+    for (const card of $$('.push:not(.out)')) {
+      if (card.dataset.spoken) continue;
+      card.dataset.spoken = '1';
+      const body = (card.querySelector('p') || {}).textContent || '', title = (card.querySelector('b') || {}).textContent || 'Notice';
+      if (!/Take suggested route/.test(card.textContent)) { notices = notices.then(() => speakOnly(`${title}. ${body.replace(/\.?\s*\n+\s*/g, '. ')}`)); continue; }
+      suggestAloud(title, body);
+    }
   }).observe(document.body, { childList: true, subtree: true });
+  function suggestAloud(title, body) {
+    const rest = body.split('\n').slice(1, 3).join(' ');
+    HI = HI || lang === 'hi-IN';
+    if (panel.hidden) open(true); // hands-free: the assistant listens for the answer
+    const text = L(`${title}. ${rest} Say “yes” to take the way round, or “no” to keep your route.`, `आगे रास्ते पर रुकावट: ${title}। ${rest} दूसरा रास्ता लेने के लिए “हाँ”, अपना रास्ता रखने के लिए “नहीं” बोलिए।`);
+    line('bot', text);
+    pending = { run: () => { const b = $$('.push button').find(x => /Take suggested route/.test(x.textContent)) || $('#s-take'); if (b) b.click(); say(L('Done: you are on the suggested route.', 'हो गया: अब आप सुझाए गए रास्ते पर हैं।')); } };
+    notices = notices.then(() => speakOnly(text)).then(() => { if ((SR || haveModel) && !listening && !recSession) listen(); }); // listen once it has been read out
+  }
   document.addEventListener('keydown', e => { if (e.ctrlKey && (e.key === 'm' || e.key === 'M')) { e.preventDefault(); open(true); listen(); } });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(mount, 0)); else setTimeout(mount, 0);
-  window.SAARTHI_ASSIST = { handle, open, norm, score, tokens, understand, brain, context: () => app.context() }; // for checking from the console
+  window.SAARTHI_ASSIST = { handle, open, norm, score, tokens, understand, fixNames, namesIn, brain, cloud, speakOnly, deepgram, mem, mapExamples, heard: t => heardText(t), context: () => app.context() }; // for checking from the console
 })();

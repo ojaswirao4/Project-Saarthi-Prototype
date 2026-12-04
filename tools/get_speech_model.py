@@ -2,12 +2,12 @@
 
   python tools/get_speech_model.py
 
-- Whisper base (multilingual, quantised) from huggingface.co/onnx-community/whisper-base → models/
+- Whisper small (multilingual, quantised; the one used) and Whisper base (fallback) from huggingface.co/onnx-community → models/
 - the Transformers.js library and its ONNX runtime from cdn.jsdelivr.net → vendor/transformers/
 - Vosk (live typing while you speak): Indian English and Hindi models from alphacephei.com → models/vosk/,
   and its browser engine from cdn.jsdelivr.net → vendor/vosk/
 - multilingual-e5-small (Microsoft) from huggingface.co/Xenova → models/, the assistant's understanding
-About 300 MB (speech ~180 MB, understanding ~118 MB). Files already downloaded are skipped. models/ and vendor/ are kept out of git.
+About 550 MB (speech ~430 MB, understanding ~118 MB). Files already downloaded are skipped. models/ and vendor/ are kept out of git.
 Python standard library only.
 """
 import os
@@ -18,9 +18,8 @@ import urllib.request
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HF = 'https://huggingface.co/onnx-community/whisper-base/resolve/main/'
 TJS = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2/dist/'
-FILES = [(HF + f, os.path.join(ROOT, 'models/onnx-community/whisper-base', f)) for f in [
+FILES = [(f'https://huggingface.co/onnx-community/{m}/resolve/main/{f}', os.path.join(ROOT, 'models/onnx-community', m, f)) for m in ['whisper-small', 'whisper-base'] for f in [
     'config.json', 'generation_config.json', 'preprocessor_config.json', 'tokenizer.json', 'tokenizer_config.json', 'special_tokens_map.json',
     'added_tokens.json', 'normalizer.json', 'vocab.json', 'merges.txt', 'onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_merged_quantized.onnx']]
 FILES += [(TJS + f, os.path.join(ROOT, 'vendor/transformers', f)) for f in ['transformers.min.js', 'ort-wasm-simd-threaded.jsep.wasm']]

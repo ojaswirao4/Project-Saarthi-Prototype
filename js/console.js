@@ -64,6 +64,8 @@
   // Choosing roads to close is drawn freehand: drag along the roads (Draw) or over chosen ones (Erase).
   // "Move map" (or the crash's single pick) leaves dragging to pan.
   const drawing = () => !!state.pick && state.pick.mode === 'many' && state.pick.tool !== 'pan' && !!sim;
+  // the right or middle mouse button always moves the map, even while drawing
+  cv.addEventListener('contextmenu', e => e.preventDefault());
   let stroke = null;
   // A signal right under the pointer (within a few screen pixels): a click there opens its panel, even while drawing.
   function signalAt(cx, cy) {
@@ -75,13 +77,13 @@
   }
   const startStroke = (cx, cy) => { stroke = { pts: [R.toWorld(cx, cy)], added: [], removed: [], last: null, cx, cy }; paintAt(cx, cy); };
   cv.addEventListener('pointerdown', e => {
-    down = { x: e.clientX, y: e.clientY, moved: false, sig: signalAt(e.clientX, e.clientY) };
+    down = { x: e.clientX, y: e.clientY, moved: false, sig: signalAt(e.clientX, e.clientY), pan: e.button === 1 || e.button === 2 };
     cv.setPointerCapture(e.pointerId);
-    if (drawing() && !down.sig) startStroke(e.clientX, e.clientY);
+    if (drawing() && !down.sig && !down.pan) startStroke(e.clientX, e.clientY);
   });
   cv.addEventListener('pointermove', e => {
     if (!down) return;
-    if (!stroke && down.sig && drawing() && Math.hypot(e.clientX - down.x, e.clientY - down.y) >= 4) { startStroke(down.x, down.y); down.sig = null; } // a drag that started on a signal: drawing after all
+    if (!stroke && down.sig && !down.pan && drawing() && Math.hypot(e.clientX - down.x, e.clientY - down.y) >= 4) { startStroke(down.x, down.y); down.sig = null; } // a drag that started on a signal: drawing after all
     if (stroke) { // sample the pen path every few pixels so a quick stroke doesn't skip a road
       const dx = e.clientX - stroke.cx, dy = e.clientY - stroke.cy, n = Math.ceil(Math.hypot(dx, dy) / 6);
       for (let i = 1; i <= n; i++) paintAt(stroke.cx + dx * i / n, stroke.cy + dy * i / n);
@@ -93,14 +95,15 @@
     const dx = e.clientX - down.x, dy = e.clientY - down.y;
     if (!down.moved && Math.hypot(dx, dy) < 4) return;
     down.moved = true;
-    if (R.view.z > 1) { R.pan(dx, dy); down.x = e.clientX; down.y = e.clientY; }
+    host.classList.add('panning'); R.pan(dx, dy); down.x = e.clientX; down.y = e.clientY; // at any zoom
   });
   const endStroke = () => {
     if (stroke && (stroke.added.length || stroke.removed.length)) state.pick.history.push({ added: stroke.added, removed: stroke.removed });
-    const had = !!stroke; stroke = null; down = null;
+    const had = !!stroke; stroke = null; down = null; host.classList.remove('panning');
     if (had) updateChosen();
   };
   cv.addEventListener('pointerup', e => {
+    if (down && !down.moved && outside(e.clientX, e.clientY)) { mapNote('Outside the simulated area (the dashed line): only the map picture is here, no simulated roads or signals to act on.'); endStroke(); return; }
     if (!stroke && down && !down.moved && state.pick && (state.pick.mode === 'one' || state.pick.mode === 'point')) pickAt(e.clientX, e.clientY);
     else if (!stroke && down && !down.moved && sim) { const j = down.sig || (!state.pick && (sim.nodes[R.hit(e.clientX, e.clientY)] || null)); if (j) openJunction(j); }
     endStroke();
@@ -148,21 +151,36 @@
     updateChosen();
   }
   cv.addEventListener('wheel', e => {
-    if (!(e.ctrlKey || e.metaKey)) return; // plain scrolling keeps scrolling the page
-    e.preventDefault(); R.zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.002)); }, { passive: false });
+    e.preventDefault(); R.zoomAt(e.clientX, e.clientY, Math.exp(-Math.max(-300, Math.min(300, e.deltaY)) * 0.0025)); }, { passive: false }); // scroll over the map zooms it
   const ctl = document.createElement('div');
   ctl.className = 'map-ctl';
   ctl.innerHTML = '<button type="button" data-z="in" title="Zoom in">+</button><button type="button" data-z="out" title="Zoom out">−</button>'
-    + '<button type="button" data-z="fit" title="Show the whole area">⌂</button>';
-  cv.addEventListener('dblclick', e => { R.zoomAt(e.clientX, e.clientY, R.view.z >= 8 ? 1 / 64 : 2); });
+    + '<button type="button" data-z="fit" title="Show the whole area (0)">⌂</button>'
+    + '<button type="button" data-z="big" title="Full screen (F); Esc to leave">⛶</button>';
+  // full screen: the console fills the window (map, incident panel and all), Esc or F again to leave
+  const app = host.closest('.console');
+  const setBig = on => { app.classList.toggle('big', on); document.body.classList.toggle('console-big', on); const b = ctl.querySelector('[data-z="big"]'); if (b) { b.textContent = on ? '✕' : '⛶'; b.title = on ? 'Leave full screen (Esc)' : 'Full screen (F); Esc to leave'; } };
+  document.addEventListener('keydown', e => {
+    const el = document.activeElement;
+    if (e.ctrlKey || e.altKey || e.metaKey || (el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable))) return;
+    if (e.key === 'Escape' && app.classList.contains('big')) setBig(false);
+    else if ((e.key === 'f' || e.key === 'F') && host.offsetParent) { e.preventDefault(); setBig(!app.classList.contains('big')); }
+  });
+  // a note on the map for a moment ("outside the simulated area")
+  let noteT = 0;
+  const mapNote = msg => { let n = host.querySelector('.map-note'); if (!n) { n = document.createElement('div'); n.className = 'map-note'; host.appendChild(n); } n.textContent = msg; n.hidden = false; clearTimeout(noteT); noteT = setTimeout(() => { n.hidden = true; }, 3500); };
+  const outside = (cx, cy) => { const [x, y] = R.toWorld(cx, cy); return !!sim && (x < 0 || y < 0 || x > R.W || y > R.H); };
+  cv.addEventListener('dblclick', e => { if (R.view.z >= 8) R.resetView(); else R.zoomAt(e.clientX, e.clientY, 2); });
   ctl.addEventListener('click', e => {
     const b = e.target.closest('button');
     if (!b) return;
     const rc = cv.getBoundingClientRect();
-    if (b.dataset.z === 'fit') R.resetView();
+    if (b.dataset.z === 'big') setBig(!app.classList.contains('big'));
+    else if (b.dataset.z === 'fit') R.resetView();
     else R.zoomAt(rc.left + rc.width / 2, rc.top + rc.height / 2, b.dataset.z === 'in' ? 1.6 : 1 / 1.6);
   });
   host.appendChild(ctl);
+  window.SAARTHI_MAPKEYS(cv, R); // arrow keys move the map, + / − zoom
 
   // Nearest drivable road to a click (not the stubs at the map's edge).
   function linkAt(clientX, clientY, radiusPx) {
@@ -376,7 +394,8 @@
     const hint = $('#c-pick'), p = state.pick, tool = p && (p.mode === 'many' ? p.tool : p.mode === 'point' ? p.purpose : 'one');
     host.classList.toggle('picking', !!tool && tool !== 'pan' && tool !== 'erase');
     host.classList.toggle('erasing', tool === 'erase');
-    hint.hidden = !p || tool === 'pan';
+    hint.hidden = !p || (tool === 'pan' && !(p.mode === 'many' && !p.ids.length));
+    if (tool === 'pan' && !hint.hidden) { hint.textContent = 'Drag or arrow keys to move the map, scroll or + − to zoom. To choose roads to close, click ✎ Draw.'; return; }
     hint.textContent = tool === 'one' ? 'Click the road where the crash is'
       : tool === 'venue' ? 'Click where the event is'
       : tool === 'amb' ? 'Click where the ambulance sets off'
@@ -396,7 +415,7 @@
     if (!sim) { f.innerHTML = '<p class="fnote">Loading the area…</p>'; return; }
     const A = area(), t = state.type;
     if (t === 'closure') {
-      if (!state.pick || state.pick.mode !== 'many') state.pick = { mode: 'many', ids: [], tool: 'draw', history: [] };
+      if (!state.pick || state.pick.mode !== 'many') state.pick = { mode: 'many', ids: [], tool: 'pan', history: [] }; // dragging moves the map until ✎ Draw is chosen
       f.innerHTML = `
         <label>Known site<select name="site">${opt('', 'Choose a site, or draw the roads on the map', true)}${(A.protest || []).map(p => opt(p.key, p.name)).join('')}</select></label>
         <div class="ptools">

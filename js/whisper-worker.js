@@ -1,4 +1,4 @@
-/* Offline speech-to-text for the AI assistant: OpenAI's Whisper (base, multilingual) running in the browser
+/* Offline speech-to-text for the AI assistant: OpenAI's Whisper (small, or base as a fallback; multilingual) running in the browser
  * through Transformers.js, on this computer's CPU. Nothing is sent anywhere. The model files are in /models
  * and the library in /vendor (downloaded once with `python tools/get_speech_model.py`). */
 import { pipeline, env } from '/vendor/transformers/transformers.min.js';
@@ -10,9 +10,9 @@ env.useBrowserCache = true;             // after the first load the browser keep
 env.backends.onnx.wasm.wasmPaths = '/vendor/transformers/';
 env.backends.onnx.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)) : 1;
 
-let asr = null, loading = null, DEVICE = 'wasm', ENC_DTYPE = 'q8';
+let asr = null, loading = null, DEVICE = 'wasm', ENC_DTYPE = 'q8', MODEL = 'onnx-community/whisper-small';
 function load() {
-  if (!loading) loading = pipeline('automatic-speech-recognition', 'onnx-community/whisper-base', {
+  if (!loading) loading = pipeline('automatic-speech-recognition', MODEL, {
     // the heavy half (the encoder) on the graphics chip when the browser offers WebGPU, the rest on the CPU
     ...(DEVICE === 'webgpu' ? { dtype: { encoder_model: ENC_DTYPE, decoder_model_merged: 'q8' }, device: { encoder_model: 'webgpu', decoder_model_merged: 'wasm' } } : { dtype: 'q8', device: 'wasm' }),
     progress_callback: p => { if (p.status === 'progress' && /\.onnx$/.test(p.file || '')) postMessage({ type: 'progress', file: p.file, progress: p.progress }); },
@@ -26,7 +26,7 @@ function load() {
 
 self.onmessage = async e => {
   const m = e.data;
-  if (m.type === 'load') { if (m.device) DEVICE = m.device; if (m.encoder) ENC_DTYPE = m.encoder; load().catch(() => {}); return; }
+  if (m.type === 'load') { if (m.model) MODEL = m.model; if (m.device) DEVICE = m.device; if (m.encoder) ENC_DTYPE = m.encoder; load().catch(() => {}); return; }
   if (m.type === 'transcribe') {
     try {
       await load();

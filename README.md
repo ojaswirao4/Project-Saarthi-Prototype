@@ -22,9 +22,12 @@ The server is Python (3.9 or newer, standard library only: nothing to install).
 python tools/serve.py              # http://localhost:8765, this computer only
 python tools/serve.py 8766         # another port (Start-Demo.bat uses 8766 and opens three tabs)
 python tools/serve.py 8766 lan     # also phones on the same Wi-Fi: it prints the address to open on them
-python tools/get_speech_model.py   # once per computer: the offline voice models for the AI assistant (~180 MB)
+python tools/serve.py 8766 keep    # carry on from the last 12 h (by default every start is a fresh demo)
+python tools/get_speech_model.py   # once per computer: the offline voice and understanding models for the AI assistant (~550 MB)
 python tools/places.py             # refresh the places the assistant knows (malls, sectors, markets…) from OpenStreetMap
 ```
+
+Optional cloud voice: copy `keys.example.env` to `keys.env` (kept out of git) and add an ElevenLabs key (the citizen app reads every notification aloud for the driver) and a Deepgram key (the controller's speech becomes text). The server shows which are on when it starts; without keys the browser's voice and the offline speech model are used.
 
 Open three tabs or windows side by side and log in as a different person in each (the login is per tab). The pages also work opened as files, but then only tabs of the same browser are linked and the OpenStreetMap street map does not load.
 

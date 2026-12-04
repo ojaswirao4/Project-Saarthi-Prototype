@@ -65,6 +65,7 @@
         if (down && !down.moved && this.onTap) { const [x, y] = this.R.toWorld(e.clientX, e.clientY); this.onTap(x, y); }
         down = null;
       });
+      window.SAARTHI_MAPKEYS(canvas, this.R, () => { this.follow = false; }); // arrow keys move the map, + / − zoom
       canvas.addEventListener('wheel', e => { e.preventDefault(); this.follow = false; this.R.zoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.2 : 1 / 1.2); }, { passive: false });
     }
     zoom(f) { const r = this.canvas.getBoundingClientRect(); this.R.zoomAt(r.left + r.width / 2, r.top + r.height / 2, f); }
